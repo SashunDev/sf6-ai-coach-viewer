@@ -167,7 +167,8 @@ export function editNote(note,content,now){
 // PUT, then bounded readback. Returns written:false only when the PUT was
 // certainly not applied; "unknown" results must lock further writes.
 // api.read(videoId) -> {http, video?}; api.write(body) -> {http, body?}
-export async function saveNotes({api,videoId,channelId,base,notes,sleep,slots=CONFIRM_SLOTS_MS}){
+// guard() is checked immediately before the PUT; false stops without writing.
+export async function saveNotes({api,videoId,channelId,base,notes,sleep,slots=CONFIRM_SLOTS_MS,guard=()=>true}){
  const stop=(status,reason,written=false)=>({status,reason,written});
  if(!videoIdRE.test(String(videoId||""))||base?.id!==videoId)return stop("invalid","videoMismatch");
  if(typeof channelId!=="string"||!channelId||base.snippet?.channelId!==channelId)return stop("invalid","channelMismatch");
@@ -183,6 +184,7 @@ export async function saveNotes({api,videoId,channelId,base,notes,sleep,slots=CO
  if(fresh.video.id!==videoId||fresh.video.snippet?.channelId!==channelId||!sameVideo(fresh.video,base))
    return stop("conflict","changedElsewhere");
  if(description===base.snippet.description)return {status:"unchanged",written:false,video:base};
+ if(!guard())return stop("cancelled","sessionChanged");
  let put;
  try{put=await api.write(body);}catch{return stop("unknown","writeNoResponse","unknown");}
  if(put?.http>=400&&put.http<500)return stop("rejected","http"+put.http);

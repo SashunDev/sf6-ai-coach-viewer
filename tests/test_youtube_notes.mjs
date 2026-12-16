@@ -181,3 +181,10 @@ test("saving the unchanged notes performs no PUT",async()=>{
  const result=await core.saveNotes({api:yt.api,videoId:VIDEO,channelId:CHANNEL,base,notes:[noteA],sleep:noSleep});
  assert.equal(result.status,"unchanged");assert.deepEqual(yt.calls,["GET"]);
 });
+
+test("a failed session guard stops right before the PUT without writing",async()=>{
+ const yt=youtube(video());
+ const result=await core.saveNotes({api:yt.api,videoId:VIDEO,channelId:CHANNEL,base:video(),notes:[noteA],sleep:noSleep,guard:()=>false});
+ assert.deepEqual([result.status,result.reason,result.written],["cancelled","sessionChanged",false]);
+ assert.deepEqual(yt.calls,["GET"]);
+});

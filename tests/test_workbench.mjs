@@ -330,6 +330,7 @@ function notesYouTube(t,{description='合成の元説明欄',putStatus=200,chann
   if(resource==='channels')return new Response(JSON.stringify(u.searchParams.get('part')==='id'?{items:[{id:channel}]}:
    {items:[{contentDetails:{relatedPlaylists:{uploads:'UUtest'}}}]}),{status:200});
   if(resource==='playlistItems')return new Response(JSON.stringify({items:videos.map(v=>({contentDetails:{videoId:v.id}}))}),{status:200});
+  if(u.searchParams.get('part')===notesCore.VIDEO_PARTS){yt.reads=(yt.reads||0)+1;yt.onDetailRead?.(yt.reads);}
   if(u.searchParams.get('part')===notesCore.VIDEO_PARTS)return new Response(JSON.stringify({items:u.searchParams.get('id')===yt.detail.id?[yt.detail]:[]}),{status:200});
   return new Response(JSON.stringify({items:videos.map(v=>({id:v.id,status:{privacyStatus:'unlisted'},snippet:{title:v.title,publishedAt:v.publishedAt}}))}),{status:200});
  };
@@ -466,4 +467,70 @@ test('another channel, a changed video, cached view and an unreadable block neve
   assert.equal(broken.d.getElementById('youtubeNotesClear').disabled,true);
   assert.equal(yt.puts.length,0);
  }finally{broken.close();}
+});
+// Stale write authorization after a Google reconnect (PR #34 re-review).
+async function stageNoteForSave(t){
+ await connectAndSelect(t);
+ t.calls.players[0].time=7;t.d.getElementById('youtubeNote').value='再接続テスト';t.click('youtubeNoteAdd');
+}
+const settle=async(n=6)=>{for(let i=0;i<n;i++)await tick();};
+
+test('reconnecting discards the write token and a pending save approval; the next save asks Google again',async()=>{
+ const t=setup();try{
+  const yt=notesYouTube(t);
+  await stageNoteForSave(t);
+  t.click('youtubeNotesSave');await settle(2);
+  assert.equal(t.d.getElementById('youtubeNotesConfirm').open,true);
+  const oauthBefore=t.calls.oauth;
+  t.d.getElementById('youtubeClientId').value='12345-test.apps.googleusercontent.com';
+  t.click('youtubeConnect');await settle(2);
+  assert.equal(t.d.getElementById('youtubeNotesConfirm').open,false);
+  t.click('youtubeNotesConfirmSave');await settle();
+  assert.equal(yt.puts.length,0,'stale approval cannot write');
+  t.click('youtubeNotesSave');await settle(2);
+  assert.equal(t.calls.oauth,oauthBefore+2,'reconnect plus a fresh write authorization request');
+  assert.equal(t.d.getElementById('youtubeNotesConfirm').open,true);
+  t.click('youtubeNotesConfirmSave');await settle();
+  assert.equal(yt.puts.length,1);
+  assert.equal(t.errors.length,0);
+ }finally{t.close();}
+});
+
+test('a late write-authorization callback after reconnect does not restore authorization',async()=>{
+ const t=setup();try{
+  const yt=notesYouTube(t);
+  await stageNoteForSave(t);
+  const deferred=[];const oauth=t.w.google.accounts.oauth2;const original=oauth.initTokenClient;
+  oauth.initTokenClient=config=>config.scope.includes('force-ssl')?
+   {requestAccessToken:()=>{deferred.push(config.callback);}}:original(config);
+  t.click('youtubeNotesSave');await settle(2);
+  assert.equal(deferred.length,1);
+  t.d.getElementById('youtubeClientId').value='12345-test.apps.googleusercontent.com';
+  t.click('youtubeConnect');await settle(2);
+  deferred[0]({access_token:'LATE_STALE_TOKEN'});await settle();
+  assert.match(t.d.getElementById('youtubeNotesStatus').textContent,/Google接続が変わったため、保存用の権限を破棄しました/);
+  assert.equal(t.d.getElementById('youtubeNotesConfirm').open,false);
+  assert.ok(!yt.log.some(e=>e==='GET channels id'),'stale token is never used');
+  t.click('youtubeNotesSave');await settle(2);
+  assert.equal(deferred.length,2,'authorization is requested again');
+  assert.equal(yt.puts.length,0);
+  assert.equal(t.errors.length,0);
+ }finally{t.close();}
+});
+
+test('a session change between approval and PUT stops before writing and keeps the input',async()=>{
+ const t=setup();try{
+  const yt=notesYouTube(t);
+  await stageNoteForSave(t);
+  t.click('youtubeNotesSave');await settle(2);
+  const readsBefore=yt.reads;
+  yt.onDetailRead=n=>{if(n===readsBefore+1){
+   t.d.getElementById('youtubeClientId').value='12345-test.apps.googleusercontent.com';t.click('youtubeConnect');}};
+  t.click('youtubeNotesConfirmSave');await settle(8);
+  assert.equal(yt.puts.length,0);
+  yt.onDetailRead=null;await settle(4);
+  assert.ok(noteTexts(t).includes('再接続テスト'),'unsaved note is kept');
+  assert.match(t.d.getElementById('youtubeNotesStatus').textContent,/未保存の変更が1件あります/);
+  assert.equal(t.errors.length,0);
+ }finally{t.close();}
 });

@@ -39,7 +39,10 @@ const state={
  selected:null,selectionSerial:0,seekPlan:null,savedFootnote:null,
  cachedView:false,lastSyncedAt:null,
  // Issue #33: per-video notes stay in tab memory until saved to YouTube.
- notes:new Map(),writeAuth:null
+ notes:new Map(),writeAuth:null,
+ // Incremented whenever the Google session may change (reconnect, clear,
+ // revoke). Write authorization and save approvals from an older value are void.
+ authSerial:0
 };
 const status=message=>{
  $("youtubeStatus").textContent=message;
@@ -169,8 +172,7 @@ function clearSession(message="YouTube接続・一覧・保存分を消去しま
  state.controller=null;
  state.token=null;state.videos=[];state.partial=false;
  state.cachedView=false;state.lastSyncedAt=null;
- state.notes.clear();state.writeAuth=null;
- if($("youtubeNotesConfirm")?.open)$("youtubeNotesConfirm").close();
+ state.notes.clear();invalidateWriteAuth();
  if(eraseSaved)removeCache(localStore());
  $("youtubeKeepList").checked=false;
  $("youtubeClientId").value="";
@@ -393,6 +395,9 @@ function beginGoogleConnection(){
  state.epoch++;
  if(state.controller)state.controller.abort();
  state.controller=null;state.token=null;
+ // A reconnect may select another Google account: drop the old write token
+ // and any pending save approval; the next save asks for authorization again.
+ invalidateWriteAuth();
  $("youtubeClientId").value=id;$("youtubeConsent").checked=true;
  buttons();
  status("Googleの認証画面を開いています…");
@@ -692,7 +697,8 @@ const NOTE_ERRORS={
  originInvalid:"説明欄のメモ欄以外に識別子が含まれているため保存できません。",
  notesInvalid:"メモの内容が不正なため保存できません。",
  changedElsewhere:"YouTube上の動画がほかの端末などで更新されています。保存していません。「YouTubeから再読込」で最新状態を確認してください。",
- readFailed:"保存直前の確認ができませんでした。保存していません。通信状態を確認してください。"
+ readFailed:"保存直前の確認ができませんでした。保存していません。通信状態を確認してください。",
+ sessionChanged:"Google接続が変わったため、保存を中止しました（書き込みはしていません）。もう一度「YouTubeに保存」を押してください。"
 };
 function notesEntry(video){
  let entry=state.notes.get(video.id);
@@ -873,13 +879,24 @@ $("youtubeNotesReload").addEventListener("click",()=>{
 });
 // Writing needs youtube.force-ssl in addition to the read-only list scope. It
 // is requested only from the owner's explicit save click and kept in memory.
+function invalidateWriteAuth(){
+ state.authSerial++;
+ state.writeAuth=null;
+ if(pendingSave&&!pendingSave.started)pendingSave=null;
+ const dialog=$("youtubeNotesConfirm");
+ if(dialog?.open)dialog.close();
+}
+const writeAuthCurrent=(auth,serial)=>!!auth&&state.writeAuth===auth&&state.authSerial===serial;
 function requestWriteAccess(){
+ const serial=state.authSerial;
  return new Promise((resolve,reject)=>{
    const id=$("youtubeClientId").value.trim();
    if(!isClientId(id)||!window.google?.accounts?.oauth2?.initTokenClient){reject(Error("authUnavailable"));return;}
    const client=window.google.accounts.oauth2.initTokenClient({
      client_id:id,scope:SCOPE+" "+WRITE_SCOPE,
      callback:resp=>{
+       // A late callback from before a reconnect/clear must not restore authorization.
+       if(serial!==state.authSerial){reject(Error("sessionChanged"));return;}
        if(resp?.error||!resp?.access_token){reject(Error("authIncomplete"));return;}
        if(!window.google.accounts.oauth2.hasGrantedAllScopes(resp,WRITE_SCOPE)){reject(Error("scopeDenied"));return;}
        resolve(resp.access_token);
@@ -905,12 +922,16 @@ $("youtubeNotesSave").addEventListener("click",async()=>{
  const video=state.selected;
  if(!state.writeAuth){
    notesStatus("保存用の権限をGoogleで確認しています…");
+   const serial=state.authSerial;
    try{
      const token=await requestWriteAccess();
-     state.writeAuth={token,channelId:await ownChannel(token)};
+     const channelId=await ownChannel(token);
+     if(serial!==state.authSerial)throw Error("sessionChanged");
+     state.writeAuth={token,channelId};
    }catch(error){
      const code=String(error?.message||"");
      notesStatus(code==="scopeDenied"?"YouTubeへの保存権限が許可されませんでした。メモは保存していません（入力内容は残っています）。":
+       code==="sessionChanged"?"Google接続が変わったため、保存用の権限を破棄しました。メモは保存していません（入力内容は残っています）。もう一度「YouTubeに保存」を押してください。":
        "保存用の権限を確認できませんでした。メモは保存していません（入力内容は残っています）。");
      return;
    }
@@ -920,7 +941,7 @@ $("youtubeNotesSave").addEventListener("click",async()=>{
    notesStatus(NOTE_ERRORS.channelMismatch+" 保存していません。");return;
  }
  const diff=diffNotes(entry.saved,entry.working);
- pendingSave={entry,video,working:entry.working};
+ pendingSave={entry,video,working:entry.working,auth:state.writeAuth,serial:state.authSerial};
  $("youtubeNotesConfirmVideo").textContent="動画："+String(video.title||"(無題)");
  $("youtubeNotesConfirmCount").textContent="保存済み "+entry.saved.length+"件 → 保存後 "+entry.working.length+"件"+
    (entry.working.length?"":"（説明欄からメモ欄を取り除き、元の説明文だけに戻します）");
@@ -943,9 +964,9 @@ $("youtubeNotesConfirmSave").addEventListener("click",async()=>{
  if(!plan||plan.started)return;
  plan.started=true;
  $("youtubeNotesConfirm").close();
- const {entry,video,working}=plan;
- if(entry.phase!=="ready"||entry.working!==working||!state.writeAuth){pendingSave=null;renderNotes();return;}
- const token=state.writeAuth.token,channelId=state.writeAuth.channelId;
+ const {entry,video,working,auth,serial}=plan;
+ if(entry.phase!=="ready"||entry.working!==working||!writeAuthCurrent(auth,serial)){pendingSave=null;renderNotes();return;}
+ const token=auth.token,channelId=auth.channelId;
  entry.phase="saving";entry.serial++;
  entry.message="保存中…（最新状態の確認 → 1回だけ送信 → 読み戻し確認）";renderNotes();
  let result;
@@ -959,6 +980,8 @@ $("youtubeNotesConfirmSave").addEventListener("click",async()=>{
        }
      },
      videoId:video.id,channelId,base:entry.base,notes:working,
+     // Checked immediately before the PUT: the session must still be the approved one.
+     guard:()=>state.active&&writeAuthCurrent(auth,serial),
      sleep:ms=>new Promise(resolve=>setTimeout(resolve,Math.max(0,ms)))
    });
  }catch{result={status:"unknown",reason:"internal",written:"unknown"};}
@@ -973,7 +996,7 @@ $("youtubeNotesConfirmSave").addEventListener("click",async()=>{
  }else{
    entry.phase="ready";
    entry.message=(NOTE_ERRORS[result.reason]||"保存できませんでした（"+result.reason+"）。")+" 入力内容は残っています。";
-   if(result.reason==="http401"||result.reason==="http403")state.writeAuth=null;
+   if((result.reason==="http401"||result.reason==="http403")&&state.writeAuth===auth)state.writeAuth=null;
  }
  renderNotes();
 });
