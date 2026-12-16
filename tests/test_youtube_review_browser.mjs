@@ -16,7 +16,7 @@ async function until(f,ms=16000){
  throw Error("Timeout in B0 mock browser smoke");
 }
 async function main(){
- for(const file of ["youtube-studio-support.mjs","youtube-player-controls.mjs","youtube-share.mjs","youtube-share.html","index.html","youtube-review.mjs","youtube-library-core.mjs","youtube-library-cache.mjs","youtube-seek-core.mjs","youtube-privacy.html"]){
+ for(const file of ["youtube-studio-support.mjs","youtube-player-controls.mjs","youtube-share.mjs","youtube-share.html","index.html","youtube-review.mjs","youtube-library-core.mjs","youtube-library-cache.mjs","youtube-seek-core.mjs","youtube-notes-core.mjs","youtube-privacy.html"]){
   const input=readFileSync(new URL("../"+file,import.meta.url),"utf8");
   writeFileSync(join(dir,file),input);
  }

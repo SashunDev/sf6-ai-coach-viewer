@@ -124,7 +124,7 @@ test("Manual ChatGPT handoff does not claim actual video perception",()=>{
  assert.match(html,/既存レポートはこのYouTube動画に自動同期しません/);
 });
 test("Pages includes all four assets and standalone strips web mode",()=>{
- for(const name of ["youtube-review.mjs","youtube-library-core.mjs","youtube-library-cache.mjs","youtube-seek-core.mjs","youtube-privacy.html"]){
+ for(const name of ["youtube-review.mjs","youtube-library-core.mjs","youtube-library-cache.mjs","youtube-seek-core.mjs","youtube-notes-core.mjs","youtube-privacy.html"]){
   assert.ok(builder.includes('"'+name+'"'),"missing Pages "+name);
  }
  assert.match(standalone,/def strip_external_youtube_mode\(template: str\)/);
@@ -138,7 +138,7 @@ test("Pages includes all four assets and standalone strips web mode",()=>{
  assert.match(builder,/SF6_YOUTUBE_OAUTH_CLIENT_ID/);
 });
 test("Node syntax check for new modules",()=>{
- for(const path of ["youtube-review.mjs","youtube-library-core.mjs","youtube-library-cache.mjs","youtube-seek-core.mjs"]){
+ for(const path of ["youtube-review.mjs","youtube-library-core.mjs","youtube-library-cache.mjs","youtube-seek-core.mjs","youtube-notes-core.mjs"]){
   const p=spawnSync(process.execPath,["--check",new URL("../"+path,import.meta.url).pathname],{encoding:"utf8"});
   assert.equal(p.status,0,p.stderr);
  }

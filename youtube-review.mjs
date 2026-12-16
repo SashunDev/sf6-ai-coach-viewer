@@ -5,6 +5,7 @@ import {playbackAction,playbackLabel,seekAnchor,restorePausedSeek} from "./youtu
 import {SCOPE,isClientId,gatherOwnUnlisted,isVideoId,safeThumbnail,filterVideosByTitle} from "./youtube-library-core.mjs";
 import {SEEK_SMALL,targetSeconds,secondsDisplay,classifyReportedSeek} from "./youtube-seek-core.mjs";
 import {readCache,writeCache,removeCache} from "./youtube-library-cache.mjs";
+import {WRITE_SCOPE,VIDEO_PARTS,MAX_NOTES,parseDescription,sortNotes,diffNotes,newNote,editNote,saveNotes} from "./youtube-notes-core.mjs";
 
 const $=id=>document.getElementById(id);
 const PUBLIC_ID_KEY="sf6-coach-public-google-oauth-client-id-v1";
@@ -36,7 +37,9 @@ const state={
  active:false,epoch:0,token:null,controller:null,videos:[],partial:false,
  gisPromise:null,ytPromise:null,player:null,playerReady:false,
  selected:null,selectionSerial:0,seekPlan:null,savedFootnote:null,
- cachedView:false,lastSyncedAt:null
+ cachedView:false,lastSyncedAt:null,
+ // Issue #33: per-video notes stay in tab memory until saved to YouTube.
+ notes:new Map(),writeAuth:null
 };
 const status=message=>{
  $("youtubeStatus").textContent=message;
@@ -94,6 +97,7 @@ function buttons(){
  const ready=state.active&&state.player&&state.playerReady;
  for(const id of ["youtubePrev","youtubeNext","youtubePrevSec","youtubeNextSec","youtubePrevTen","youtubeNextTen","youtubePrevFive","youtubeNextFive","youtubeCopy","youtubeShare"])$(id).disabled=!ready;
  refreshPlaybackToggle();
+ renderNotesControls();
  if($("workbenchShare"))$("workbenchShare").disabled=!ready;
  $("youtubeRevoke").disabled=!state.token;
  $("youtubeRefresh").disabled=!state.active||!window.google?.accounts?.oauth2?.initTokenClient;
@@ -155,6 +159,7 @@ function clearPlayer(){
  $("youtubeShareLink").value="";
  if($("youtubeShareStatus"))$("youtubeShareStatus").textContent="";
  $("youtubeSeekLog").replaceChildren();
+ renderNotes();
  playback("動画を選択してください。");
  buttons();
 }
@@ -164,6 +169,8 @@ function clearSession(message="YouTube接続・一覧・保存分を消去しま
  state.controller=null;
  state.token=null;state.videos=[];state.partial=false;
  state.cachedView=false;state.lastSyncedAt=null;
+ state.notes.clear();state.writeAuth=null;
+ if($("youtubeNotesConfirm")?.open)$("youtubeNotesConfirm").close();
  if(eraseSaved)removeCache(localStore());
  $("youtubeKeepList").checked=false;
  $("youtubeClientId").value="";
@@ -345,6 +352,7 @@ async function listOwnVideos(epoch,token){
      else cacheStatus();
    }else{removeCache(localStore());cacheStatus();}
    render();
+   if(state.selected)void loadNotes(notesEntry(state.selected));
    const settings=$("youtubeSettings");if(settings?.open)settings.close();
    window.SF6Workbench?.pane("library");
    status("本人限定公開 "+result.items.length+"件を表示 / 候補 "+result.candidateCount+
@@ -426,6 +434,8 @@ $("youtubeRefresh").addEventListener("click",()=>{
 });
 $("youtubeRevoke").addEventListener("click",()=>{
  const token=state.token;
+ const writeToken=state.writeAuth?.token;
+ if(writeToken&&writeToken!==token){try{window.google?.accounts?.oauth2?.revoke?.(writeToken,()=>{});}catch{}}
  clearSession("Google側の権限取消を要求しています…");
  if(!token||typeof window.google?.accounts?.oauth2?.revoke!=="function"){
    status("取消できませんでした。Googleアカウントの接続管理から確認してください。");return;
@@ -504,6 +514,7 @@ async function selectVideo(video){
  render();window.SF6Workbench?.pane("memo");
  $("youtubeCurrentTitle").textContent=video.title;
  $("youtubeHandoff").value="";$("youtubeShareLink").value="";$("youtubeSeekLog").replaceChildren();
+ void loadNotes(notesEntry(video));
  $("youtubePlayer").scrollIntoView({behavior:"smooth",block:"nearest"});
  try{
    if(state.player&&state.playerReady){
@@ -626,40 +637,349 @@ $("youtubeShare").addEventListener("click",async()=>{
    $("youtubeShareLink").focus();$("youtubeShareLink").select();
  }
 });
-function handoffText(){
- if(!state.selected||!state.playerReady)return null;
- const current=Number(state.player.getCurrentTime());
- if(!Number.isFinite(current)||current<0)return null;
- // Link playback starts at integer seconds, but the analysis timestamp must
- // preserve milliseconds. Neither API time nor a requested seek certifies a frame.
- const millis=Math.round(current*1000);
+// Link playback starts at integer seconds, but the analysis timestamp must
+// preserve milliseconds. Neither API time nor a requested seek certifies a frame.
+function millisDisplay(millis){
  const whole=Math.floor(millis/1000);
- const formatted=String(Math.floor(whole/60)).padStart(2,"0")+":"+
+ return String(Math.floor(whole/60)).padStart(2,"0")+":"+
    String(whole%60).padStart(2,"0")+"."+String(millis%1000).padStart(3,"0");
- const linkSeconds=Math.floor(current);
+}
+function handoffFor(millis,noteText,{source="YouTube公式プレイヤーのAPI報告時刻・近似",requested=null}={}){
+ if(!state.selected||!Number.isSafeInteger(millis)||millis<0)return null;
  const title=String(state.selected.title||"(無題)").replace(/[\r\n\t]+/g," ").slice(0,160);
- const note=$("youtubeNote").value.trim().slice(0,600);
- const plan=state.seekPlan;
- const requested=plan?.player===state.player&&plan?.serial===state.selectionSerial&&
-   Date.now()-plan.at<=2500?plan.target:null;
+ const note=String(noteText||"").trim().slice(0,600);
  return "SF6 AI Coach レビュー引き継ぎ\n"+
   "動画名: "+title+"\n"+
-  "動画URL: https://www.youtube.com/watch?v="+state.selected.id+"&t="+linkSeconds+"s（URLの再生開始は秒単位）\n"+
-  "時刻: "+formatted+"（YouTube公式プレイヤーのAPI報告時刻・近似）\n"+
+  "動画URL: https://www.youtube.com/watch?v="+state.selected.id+"&t="+Math.floor(millis/1000)+"s（URLの再生開始は秒単位）\n"+
+  "時刻: "+millisDisplay(millis)+"（"+source+"）\n"+
   (requested!==null?"直近のシーク要求: "+secondsDisplay(requested)+"（表示コマとの一致は未確認）\n":"")+
   "振り返り: "+(note||"この時刻の判断を振り返りたい。")+"\n"+
   "※映像をChatGPTが自動確認したわけではありません。";
 }
-$("youtubeCopy").addEventListener("click",async()=>{
- const content=handoffText();if(!content)return;
+function handoffText(){
+ if(!state.selected||!state.playerReady)return null;
+ const current=Number(state.player.getCurrentTime());
+ if(!Number.isFinite(current)||current<0)return null;
+ const plan=state.seekPlan;
+ const requested=plan?.player===state.player&&plan?.serial===state.selectionSerial&&
+   Date.now()-plan.at<=2500?plan.target:null;
+ const millis=Math.round(current*1000);
+ return handoffFor(millis,$("youtubeNote").value,{requested});
+}
+async function copyHandoff(content,done){
+ if(!content)return;
  $("youtubeHandoff").value=content;
  try{
    await navigator.clipboard.writeText(content);
-   playback("引き継ぎテキストをコピーしました。ChatGPTへの送信は手動です。");
+   playback(done);
  }catch{
    playback("自動コピーが制限されました。下のテキスト欄から手動でコピーしてください。");
    if($("youtubeHandoffFallback"))$("youtubeHandoffFallback").open=true;
    $("youtubeHandoff").focus();$("youtubeHandoff").select();
+ }
+}
+$("youtubeCopy").addEventListener("click",()=>void copyHandoff(handoffText(),"引き継ぎテキストをコピーしました。ChatGPTへの送信は手動です。"));
+
+// Issue #33: timestamped notes saved in the selected video's description.
+// Notes live in tab memory until the owner confirms a save; nothing is written
+// on load, selection or edit, and nothing falls back to local-only storage.
+const NOTE_ERRORS={
+ videoMismatch:"選択中の動画と保存先が一致しません。",
+ channelMismatch:"接続したGoogleアカウントのチャンネルが、この動画の所有チャンネルと一致しません。",
+ audioLanguageMissing:"この動画の言語が未設定のため保存できません。YouTube Studioで動画の言語を設定してから再読込してください。",
+ descriptionTooLong:"説明欄の上限（5000バイト）を超えるため保存できません。メモを短くしてください。",
+ snippetIncomplete:"動画の情報を完全に読み取れないため保存できません。",
+ originInvalid:"説明欄のメモ欄以外に識別子が含まれているため保存できません。",
+ notesInvalid:"メモの内容が不正なため保存できません。",
+ changedElsewhere:"YouTube上の動画がほかの端末などで更新されています。保存していません。「YouTubeから再読込」で最新状態を確認してください。",
+ readFailed:"保存直前の確認ができませんでした。保存していません。通信状態を確認してください。"
+};
+function notesEntry(video){
+ let entry=state.notes.get(video.id);
+ if(!entry){entry={videoId:video.id,phase:"idle",base:null,saved:[],working:null,message:"",serial:0};state.notes.set(video.id,entry);}
+ return entry;
+}
+const currentEntry=()=>state.selected?state.notes.get(state.selected.id)||null:null;
+const notesStatus=message=>{$("youtubeNotesStatus").textContent=message;};
+function unsavedCount(entry){
+ if(!entry?.working)return 0;
+ const diff=diffNotes(entry.saved,entry.working);
+ return diff.added.length+diff.edited.length+diff.removed.length;
+}
+function notesRequest(token,method,params,body){
+ const url=new URL("https://www.googleapis.com/youtube/v3/videos");
+ for(const [key,value] of Object.entries(params))url.searchParams.set(key,String(value));
+ const init={method,headers:{Authorization:"Bearer "+token},cache:"no-store",referrerPolicy:"no-referrer",credentials:"omit",redirect:"error"};
+ if(body!==undefined){init.headers["Content-Type"]="application/json";init.body=JSON.stringify(body);}
+ return fetch(url.href,init);
+}
+async function readVideo(token,videoId){
+ const response=await notesRequest(token,"GET",{part:VIDEO_PARTS,id:videoId});
+ if(!response.ok)return {http:response.status};
+ const data=await response.json();
+ const items=Array.isArray(data?.items)?data.items:[];
+ return {http:200,video:items.length===1&&items[0]?.id===videoId?items[0]:null};
+}
+async function loadNotes(entry,{force=false}={}){
+ if(!entry||entry.phase==="saving"||(entry.phase==="locked"&&!force))return renderNotes();
+ const token=state.token||state.writeAuth?.token;
+ if(!token){
+   entry.phase="needsAuth";
+   entry.message="メモの読み込み・保存にはGoogle接続が必要です（接続・保存設定から接続してください）。";
+   return renderNotes();
+ }
+ const serial=++entry.serial;
+ entry.phase="loading";entry.message="YouTubeからメモを読み込み中…";renderNotes();
+ try{
+   const read=await readVideo(token,entry.videoId);
+   if(serial!==entry.serial)return;
+   if(read.http!==200||!read.video)throw Error(read.http===200?"動画が見つかりません":"HTTP "+read.http);
+   const {notes}=parseDescription(read.video.snippet?.description);
+   const hadChanges=unsavedCount(entry)>0;
+   entry.base=read.video;entry.saved=sortNotes(notes);
+   // Unsaved edits made in this tab survive a reload; the confirm dialog shows
+   // them against the freshly read notes. Without local edits, adopt YouTube's.
+   if(!hadChanges)entry.working=entry.saved;
+   entry.phase="ready";
+   entry.message=entry.saved.length?"YouTubeから"+entry.saved.length+"件のメモを読み込みました。":"この動画に保存済みのメモはありません。";
+ }catch(error){
+   if(serial!==entry.serial)return;
+   entry.base=null;
+   if(error?.name==="NotesFormatError"){
+     entry.phase="readonly";
+     entry.message="説明欄のメモ欄を安全に読み取れないため、メモの編集・保存を停止しました（"+error.code+"）。説明欄は変更していません。";
+   }else{
+     entry.phase="error";
+     entry.message="メモを読み込めませんでした（"+String(error?.message||"不明").slice(0,60)+"）。「YouTubeから再読込」を押してください。";
+   }
+ }
+ renderNotes();
+}
+function renderNotesControls(){
+ const entry=currentEntry();
+ const ready=!!(state.active&&entry&&entry.phase==="ready"&&entry.working);
+ const playerReady=!!(state.active&&state.player&&state.playerReady);
+ const changes=unsavedCount(entry);
+ $("youtubeNoteAdd").disabled=!(ready&&playerReady)||entry.working.length>=MAX_NOTES;
+ $("youtubeNotesSave").disabled=!ready||!changes;
+ $("youtubeNotesDiscard").disabled=!ready||!changes;
+ $("youtubeNotesClear").disabled=!ready||!entry.working.length;
+ $("youtubeNotesReload").disabled=!(state.active&&entry&&!["loading","saving"].includes(entry.phase));
+ $("youtubeNotesSave").textContent=changes?"YouTubeに保存（変更"+changes+"件）":"YouTubeに保存";
+ for(const button of document.querySelectorAll("#youtubeNoteList .note-time"))button.disabled=!playerReady;
+}
+function renderNotes(){
+ const list=$("youtubeNoteList");list.replaceChildren();
+ const entry=currentEntry();
+ if(!entry){notesStatus("動画を選択すると、この動画のメモを読み込みます。");renderNotesControls();return;}
+ const changes=unsavedCount(entry);
+ notesStatus(entry.message+(changes?" 未保存の変更が"+changes+"件あります（YouTubeにはまだ保存されていません）。":""));
+ const savedById=new Map(entry.saved.map(note=>[note.id,note]));
+ for(const note of entry.working||[]){
+   const item=document.createElement("li");item.className="note-item";item.dataset.noteId=note.id;
+   const original=savedById.get(note.id);
+   const label=!original?"未保存・追加":JSON.stringify(original)!==JSON.stringify(note)?"未保存・編集":"";
+   item.dataset.unsaved=String(!!label);
+   const head=document.createElement("div");head.className="note-head";
+   const time=document.createElement("button");time.type="button";time.className="note-time";
+   time.textContent=millisDisplay(note.timestamp_ms);
+   time.setAttribute("aria-label",millisDisplay(note.timestamp_ms)+"へ移動");
+   time.disabled=!(state.player&&state.playerReady);
+   time.addEventListener("click",()=>seekToNote(note));
+   head.append(time);
+   if(label){const badge=document.createElement("span");badge.className="note-badge";badge.textContent=label;head.append(badge);}
+   const content=document.createElement("p");content.className="note-content";content.textContent=note.content;
+   const actions=document.createElement("div");actions.className="note-actions";
+   const editable=entry.phase==="ready";
+   for(const [text,handler,needsEdit] of [["編集",()=>startEdit(item,note),true],["削除",()=>removeNote(note.id),true],
+     ["ChatGPT用にコピー",()=>void copyHandoff(handoffFor(note.timestamp_ms,note.content,{source:"保存したメモの時刻・近似"}),"メモの引き継ぎテキストをコピーしました。ChatGPTへの送信は手動です。"),false]]){
+     const button=document.createElement("button");button.type="button";button.textContent=text;
+     button.disabled=needsEdit&&!editable;
+     button.addEventListener("click",handler);actions.append(button);
+   }
+   item.append(head,content,actions);list.append(item);
+ }
+ renderNotesControls();
+}
+function seekToNote(note){
+ if(!state.active||!state.player||!state.playerReady)return;
+ const player=state.player,target=note.timestamp_ms/1000;
+ const paused=player.getPlayerState?.()===window.YT?.PlayerState?.PAUSED;
+ const plan=paused?{player,serial:state.selectionSerial,target,at:Date.now()}:null;
+ state.seekPlan=plan;
+ try{player.seekTo(target,true);}
+ catch(e){if(state.seekPlan===plan)state.seekPlan=null;playback("時刻移動に失敗："+String(e?.message||"不明").slice(0,70));return;}
+ playback("メモの時刻 "+millisDisplay(note.timestamp_ms)+" へ移動しました（時刻指定・表示フレーム未保証）。");
+}
+function updateWorking(entry,working){
+ entry.working=sortNotes(working);
+ renderNotes();
+}
+$("youtubeNoteAdd").addEventListener("click",()=>{
+ const entry=currentEntry();
+ if(!entry||entry.phase!=="ready"||!state.player||!state.playerReady)return;
+ const text=$("youtubeNote").value.trim();
+ if(!text){notesStatus("メモの内容を入力してください。");$("youtubeNote").focus();return;}
+ const current=Number(state.player.getCurrentTime());
+ if(!Number.isFinite(current)||current<0){notesStatus("現在時刻を取得できません。");return;}
+ const note=newNote(text,current*1000,{id:crypto.randomUUID(),now:Date.now()});
+ if(!note){notesStatus("メモは1件500文字以内で入力してください。");return;}
+ $("youtubeNote").value="";
+ entry.message="メモを追加しました。「YouTubeに保存」で確定します。";
+ updateWorking(entry,[...entry.working,note]);
+});
+function startEdit(item,note){
+ const entry=currentEntry();
+ if(!entry||entry.phase!=="ready")return;
+ const area=document.createElement("textarea");area.value=note.content;area.maxLength=500;
+ area.setAttribute("aria-label",millisDisplay(note.timestamp_ms)+"のメモを編集");
+ const actions=document.createElement("div");actions.className="note-actions";
+ const apply=document.createElement("button");apply.type="button";apply.textContent="編集を確定";
+ const cancel=document.createElement("button");cancel.type="button";cancel.textContent="取り消し";
+ apply.addEventListener("click",()=>{
+   if(area.value.trim()===note.content){renderNotes();return;}
+   const next=editNote(note,area.value,Date.now());
+   if(!next){notesStatus("メモは1件500文字以内で、空にはできません。");area.focus();return;}
+   entry.message="メモを編集しました。「YouTubeに保存」で確定します。";
+   updateWorking(entry,entry.working.map(n=>n.id===note.id?next:n));
+ });
+ cancel.addEventListener("click",renderNotes);
+ actions.append(apply,cancel);
+ item.querySelector(".note-content").replaceWith(area);
+ item.querySelector(".note-actions").replaceWith(actions);
+ area.focus();
+}
+function removeNote(id){
+ const entry=currentEntry();
+ if(!entry||entry.phase!=="ready")return;
+ entry.message="メモを削除しました。「YouTubeに保存」で確定します。";
+ updateWorking(entry,entry.working.filter(note=>note.id!==id));
+}
+$("youtubeNotesClear").addEventListener("click",()=>{
+ const entry=currentEntry();
+ if(!entry||entry.phase!=="ready")return;
+ entry.message="すべてのメモを削除対象にしました。「YouTubeに保存」で確定すると、説明欄からメモ欄を取り除きます。";
+ updateWorking(entry,[]);
+});
+$("youtubeNotesDiscard").addEventListener("click",()=>{
+ const entry=currentEntry();
+ if(!entry||entry.phase!=="ready")return;
+ entry.message="未保存の変更を破棄しました。";
+ updateWorking(entry,entry.saved);
+});
+$("youtubeNotesReload").addEventListener("click",()=>{
+ const entry=currentEntry();
+ if(entry)void loadNotes(entry,{force:true});
+});
+// Writing needs youtube.force-ssl in addition to the read-only list scope. It
+// is requested only from the owner's explicit save click and kept in memory.
+function requestWriteAccess(){
+ return new Promise((resolve,reject)=>{
+   const id=$("youtubeClientId").value.trim();
+   if(!isClientId(id)||!window.google?.accounts?.oauth2?.initTokenClient){reject(Error("authUnavailable"));return;}
+   const client=window.google.accounts.oauth2.initTokenClient({
+     client_id:id,scope:SCOPE+" "+WRITE_SCOPE,
+     callback:resp=>{
+       if(resp?.error||!resp?.access_token){reject(Error("authIncomplete"));return;}
+       if(!window.google.accounts.oauth2.hasGrantedAllScopes(resp,WRITE_SCOPE)){reject(Error("scopeDenied"));return;}
+       resolve(resp.access_token);
+     },
+     error_callback:()=>reject(Error("authIncomplete"))
+   });
+   client.requestAccessToken({prompt:""});
+ });
+}
+async function ownChannel(token){
+ const response=await fetch("https://www.googleapis.com/youtube/v3/channels?part=id&mine=true",{
+   method:"GET",headers:{Authorization:"Bearer "+token},cache:"no-store",referrerPolicy:"no-referrer",credentials:"omit",redirect:"error"});
+ if(!response.ok)throw Error("channelHttp"+response.status);
+ const data=await response.json();
+ const items=Array.isArray(data?.items)?data.items:[];
+ if(items.length!==1||typeof items[0]?.id!=="string")throw Error("channelUnknown");
+ return items[0].id;
+}
+let pendingSave=null;
+$("youtubeNotesSave").addEventListener("click",async()=>{
+ const entry=currentEntry();
+ if(!entry||entry.phase!=="ready"||!unsavedCount(entry)||!state.selected)return;
+ const video=state.selected;
+ if(!state.writeAuth){
+   notesStatus("保存用の権限をGoogleで確認しています…");
+   try{
+     const token=await requestWriteAccess();
+     state.writeAuth={token,channelId:await ownChannel(token)};
+   }catch(error){
+     const code=String(error?.message||"");
+     notesStatus(code==="scopeDenied"?"YouTubeへの保存権限が許可されませんでした。メモは保存していません（入力内容は残っています）。":
+       "保存用の権限を確認できませんでした。メモは保存していません（入力内容は残っています）。");
+     return;
+   }
+   if(currentEntry()!==entry||state.selected!==video){renderNotes();return;}
+ }
+ if(entry.base?.snippet?.channelId!==state.writeAuth.channelId){
+   notesStatus(NOTE_ERRORS.channelMismatch+" 保存していません。");return;
+ }
+ const diff=diffNotes(entry.saved,entry.working);
+ pendingSave={entry,video,working:entry.working};
+ $("youtubeNotesConfirmVideo").textContent="動画："+String(video.title||"(無題)");
+ $("youtubeNotesConfirmCount").textContent="保存済み "+entry.saved.length+"件 → 保存後 "+entry.working.length+"件"+
+   (entry.working.length?"":"（説明欄からメモ欄を取り除き、元の説明文だけに戻します）");
+ const changes=$("youtubeNotesConfirmChanges");changes.replaceChildren();
+ for(const [kind,notes] of [["追加",diff.added],["編集",diff.edited],["削除",diff.removed]]){
+   for(const note of notes){
+     const li=document.createElement("li");
+     li.textContent=kind+"："+millisDisplay(note.timestamp_ms)+" "+note.content.replace(/\s+/g," ").slice(0,80);
+     changes.append(li);
+   }
+ }
+ const dialog=$("youtubeNotesConfirm");
+ if(!dialog.open)dialog.showModal();
+});
+$("youtubeNotesConfirm").addEventListener("close",()=>{
+ if(pendingSave&&!pendingSave.started)pendingSave=null;
+});
+$("youtubeNotesConfirmSave").addEventListener("click",async()=>{
+ const plan=pendingSave;
+ if(!plan||plan.started)return;
+ plan.started=true;
+ $("youtubeNotesConfirm").close();
+ const {entry,video,working}=plan;
+ if(entry.phase!=="ready"||entry.working!==working||!state.writeAuth){pendingSave=null;renderNotes();return;}
+ const token=state.writeAuth.token,channelId=state.writeAuth.channelId;
+ entry.phase="saving";entry.serial++;
+ entry.message="保存中…（最新状態の確認 → 1回だけ送信 → 読み戻し確認）";renderNotes();
+ let result;
+ try{
+   result=await saveNotes({
+     api:{
+       read:id=>readVideo(token,id),
+       write:async body=>{
+         const response=await notesRequest(token,"PUT",{part:"snippet"},body);
+         return {http:response.status,body:response.ok?await response.text():undefined};
+       }
+     },
+     videoId:video.id,channelId,base:entry.base,notes:working,
+     sleep:ms=>new Promise(resolve=>setTimeout(resolve,Math.max(0,ms)))
+   });
+ }catch{result={status:"unknown",reason:"internal",written:"unknown"};}
+ pendingSave=null;
+ if(result.status==="saved"||result.status==="unchanged"){
+   const {notes}=parseDescription(result.video.snippet.description);
+   entry.base=result.video;entry.saved=sortNotes(notes);entry.working=entry.saved;entry.phase="ready";
+   entry.message=result.status==="saved"?"YouTubeに保存し、読み戻して一致を確認しました（"+entry.saved.length+"件）。":"変更はありませんでした。";
+ }else if(result.written==="unknown"){
+   entry.phase="locked";
+   entry.message="保存結果を確認できませんでした（"+result.reason+"）。自動の再送はしません。入力内容は残っています。「YouTubeから再読込」で現在の状態を確認してください。";
+ }else{
+   entry.phase="ready";
+   entry.message=(NOTE_ERRORS[result.reason]||"保存できませんでした（"+result.reason+"）。")+" 入力内容は残っています。";
+   if(result.reason==="http401"||result.reason==="http403")state.writeAuth=null;
+ }
+ renderNotes();
+});
+window.addEventListener("beforeunload",event=>{
+ for(const entry of state.notes.values()){
+   if(entry.phase==="saving"||unsavedCount(entry)){event.preventDefault();event.returnValue="";return;}
  }
 });
 window.setInterval(()=>{
