@@ -8,6 +8,7 @@ import * as seek from '../youtube-seek-core.mjs';
 import * as cache from '../youtube-library-cache.mjs';
 import * as studio from '../youtube-studio-support.mjs';
 import * as controls from '../youtube-player-controls.mjs';
+import * as notesCore from '../youtube-notes-core.mjs';
 
 const html=readFileSync(new URL('../index.html',import.meta.url),'utf8');
 const module=readFileSync(new URL('../youtube-review.mjs',import.meta.url),'utf8')
@@ -185,7 +186,7 @@ function setup({saved=true,hash='',savedAt=Date.now()-1000,controlSeekTimers=fal
   w.setTimeout=(fn,delay,...args)=>delay===1000
    ?seekChecks.push(()=>fn(...args)):schedule(fn,delay,...args);
  }
- w.__dependencies={'youtube-library-core.mjs':library,'youtube-seek-core.mjs':seek,'youtube-library-cache.mjs':cache,'youtube-studio-support.mjs':studio,'youtube-player-controls.mjs':controls};
+ w.__dependencies={'youtube-library-core.mjs':library,'youtube-seek-core.mjs':seek,'youtube-library-cache.mjs':cache,'youtube-studio-support.mjs':studio,'youtube-player-controls.mjs':controls,'youtube-notes-core.mjs':notesCore};
  if(saved)cache.writeCache(w.localStorage,videos,false,savedAt);
  w.google={accounts:{oauth2:{initTokenClient:({callback})=>({requestAccessToken:()=>{
   calls.oauth++;callback({access_token:'SYNTHETIC_ONLY'});
@@ -301,5 +302,259 @@ test('report deep links enter local mode and local playback shortcuts do not run
   assert.equal(t.d.getElementById('timeNow').textContent,time);
   t.click('youtubeOpen');t.d.dispatchEvent(new t.w.KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));
   assert.equal(t.d.getElementById('timeNow').textContent,time);
+ }finally{t.close();}
+});
+
+// Issue #33: per-video notes stored in the selected video's description.
+function notesYouTube(t,{description='合成の元説明欄',putStatus=200,channel='UC_owner'}={}){
+ const at='2026-12-16T00:00:00.000Z';
+ const seed=[{id:'aaaaaaaa-0000-4000-8000-000000000001',timestamp_ms:5000,content:'既存メモA',created_at:at,updated_at:at},
+  {id:'bbbbbbbb-0000-4000-8000-000000000002',timestamp_ms:12000,content:'既存メモB',created_at:at,updated_at:at}];
+ const first=description===null?'合成の元説明欄':notesCore.composeDescription(description,seed);
+ const origin=description??'合成の元説明欄';
+ const detail={kind:'youtube#video',etag:'e0',id:videos[0].id,status:{privacyStatus:'unlisted',uploadStatus:'processed'},
+  snippet:{channelId:'UC_owner',title:videos[0].title,description:first,categoryId:'20',defaultLanguage:'ja',defaultAudioLanguage:'ja',
+   localized:{title:videos[0].title,description:first}},localizations:{ja:{title:videos[0].title,description:first}}};
+ const log=[];const yt={detail,log,seed,origin,puts:[]};
+ t.w.fetch=async(url,init={})=>{
+  const u=new URL(url),resource=u.pathname.split('/').at(-1),method=init.method||'GET';
+  log.push(method+' '+resource+' '+(u.searchParams.get('part')||''));
+  if(method==='PUT'){
+   const body=JSON.parse(init.body);yt.puts.push(body);
+   if(putStatus!==200)return new Response('{}',{status:putStatus});
+   const d=body.snippet.description;
+   yt.detail={...yt.detail,etag:'e'+yt.puts.length,snippet:{...yt.detail.snippet,...body.snippet,localized:{title:yt.detail.snippet.title,description:d}},
+    localizations:{ja:{...yt.detail.localizations.ja,description:d}}};
+   return new Response(JSON.stringify({id:yt.detail.id,snippet:yt.detail.snippet}),{status:200});
+  }
+  if(resource==='channels')return new Response(JSON.stringify(u.searchParams.get('part')==='id'?{items:[{id:channel}]}:
+   {items:[{contentDetails:{relatedPlaylists:{uploads:'UUtest'}}}]}),{status:200});
+  if(resource==='playlistItems')return new Response(JSON.stringify({items:videos.map(v=>({contentDetails:{videoId:v.id}}))}),{status:200});
+  if(u.searchParams.get('part')===notesCore.VIDEO_PARTS){yt.reads=(yt.reads||0)+1;yt.onDetailRead?.(yt.reads);}
+  if(u.searchParams.get('part')===notesCore.VIDEO_PARTS)return new Response(JSON.stringify({items:u.searchParams.get('id')===yt.detail.id?[yt.detail]:[]}),{status:200});
+  return new Response(JSON.stringify({items:videos.map(v=>({id:v.id,status:{privacyStatus:'unlisted'},snippet:{title:v.title,publishedAt:v.publishedAt}}))}),{status:200});
+ };
+ // Confirmation readbacks wait 3s/8s/12s; run them immediately in this synthetic test.
+ const schedule=t.w.setTimeout.bind(t.w);
+ t.w.setTimeout=(fn,delay,...args)=>schedule(fn,delay>=3000?0:delay,...args);
+ return yt;
+}
+async function connectAndSelect(t){
+ t.click('youtubeOpen');
+ t.d.getElementById('youtubeClientId').value='12345-test.apps.googleusercontent.com';
+ t.click('youtubeConnect');await tick();await tick();
+ t.d.querySelector('.youtube-card').click();await tick();await tick();
+}
+const noteTexts=t=>[...t.d.querySelectorAll('#youtubeNoteList .note-content')].map(n=>n.textContent);
+const noteTimes=t=>[...t.d.querySelectorAll('#youtubeNoteList .note-time')].map(n=>n.textContent);
+
+test('notes load from the description, seek and copy per note, and nothing is written before an explicit save',async()=>{
+ const t=setup();try{
+  const yt=notesYouTube(t);
+  await connectAndSelect(t);
+  assert.deepEqual(noteTexts(t),['既存メモA','既存メモB']);
+  assert.deepEqual(noteTimes(t),['00:05.000','00:12.000']);
+  assert.match(t.d.getElementById('youtubeNotesStatus').textContent,/2件のメモを読み込みました/);
+  const player=t.calls.players[0];
+  t.d.querySelectorAll('#youtubeNoteList .note-time')[1].click();
+  assert.equal(player.time,12);
+  [...t.d.querySelectorAll('#youtubeNoteList .note-item')][0].querySelectorAll('.note-actions button')[2].click();await tick();
+  const copied=t.calls.copies.at(-1);
+  assert.match(copied,/時刻: 00:05\.000/);assert.match(copied,/振り返り: 既存メモA/);assert.match(copied,/&t=5s/);
+  // Existing whole-handoff copy keeps working with the draft text.
+  t.d.getElementById('youtubeNote').value='下書きの振り返り';t.click('youtubeCopy');await tick();
+  assert.match(t.calls.copies.at(-1),/振り返り: 下書きの振り返り/);
+  assert.ok(yt.log.every(entry=>!entry.startsWith('PUT')));
+  assert.equal(t.d.getElementById('youtubeNotesSave').disabled,true);
+  assert.equal(t.errors.length,0);
+ }finally{t.close();}
+});
+
+test('add, edit, delete and delete-all save once each after confirmation and restore the original description',async()=>{
+ const t=setup();try{
+  const yt=notesYouTube(t);
+  await connectAndSelect(t);
+  const player=t.calls.players[0];player.time=42.5;
+  t.d.getElementById('youtubeNote').value='対空を出すべきだった';t.click('youtubeNoteAdd');
+  assert.deepEqual(noteTimes(t),['00:05.000','00:12.000','00:42.500']);
+  assert.equal(t.d.getElementById('youtubeNote').value,'');
+  const items=()=>[...t.d.querySelectorAll('#youtubeNoteList .note-item')];
+  items()[1].querySelector('.note-actions button').click();
+  items()[1].querySelector('textarea').value='既存メモB（編集）';
+  items()[1].querySelector('.note-actions button').click();
+  items()[0].querySelectorAll('.note-actions button')[1].click();
+  assert.deepEqual(noteTexts(t),['既存メモB（編集）','対空を出すべきだった']);
+  assert.match(t.d.getElementById('youtubeNotesSave').textContent,/変更3件/);
+  assert.equal(yt.puts.length,0);
+  t.click('youtubeNotesSave');await tick();await tick();
+  const dialog=t.d.getElementById('youtubeNotesConfirm');
+  assert.equal(dialog.open,true);assert.equal(yt.puts.length,0);
+  assert.equal(t.d.querySelectorAll('#youtubeNotesConfirmChanges li').length,3);
+  t.click('youtubeNotesConfirmSave');for(let i=0;i<6;i++)await tick();
+  assert.equal(yt.puts.length,1);
+  const saved=notesCore.parseDescription(yt.detail.snippet.description);
+  assert.equal(saved.origin,yt.origin);
+  assert.deepEqual(saved.notes.map(n=>n.content),['既存メモB（編集）','対空を出すべきだった']);
+  assert.deepEqual(saved.notes.map(n=>[n.id,n.timestamp_ms]).slice(0,1),[[yt.seed[1].id,12000]]);
+  assert.equal(saved.notes[0].created_at,yt.seed[1].created_at);
+  assert.match(t.d.getElementById('youtubeNotesStatus').textContent,/読み戻して一致を確認しました（2件）/);
+  assert.deepEqual(yt.puts[0].snippet,{title:videos[0].title,categoryId:'20',description:yt.detail.snippet.description,defaultAudioLanguage:'ja',defaultLanguage:'ja'});
+  // Before the PUT: fresh GET; after it: readback GET. Write scope was requested from the click.
+  const order=yt.log.filter(e=>/videos snippet,status,localizations|PUT/.test(e));
+  assert.deepEqual(order.slice(-3),['GET videos snippet,status,localizations','PUT videos snippet','GET videos snippet,status,localizations']);
+  t.click('youtubeNotesClear');t.click('youtubeNotesSave');await tick();
+  t.click('youtubeNotesConfirmSave');for(let i=0;i<6;i++)await tick();
+  assert.equal(yt.puts.length,2);
+  assert.equal(yt.detail.snippet.description,yt.origin);
+  assert.deepEqual(noteTexts(t),[]);
+  assert.equal(t.errors.length,0);
+ }finally{t.close();}
+});
+
+test('the save confirmation discloses unset -> ja and the single PUT sends ja',async()=>{
+ const t=setup();try{
+  const yt=notesYouTube(t);
+  delete yt.detail.snippet.defaultAudioLanguage;
+  await connectAndSelect(t);
+  t.calls.players[0].time=30;
+  t.d.getElementById('youtubeNote').value='言語未設定の動画のメモ';t.click('youtubeNoteAdd');
+  t.click('youtubeNotesSave');await tick();await tick();
+  const notice=t.d.getElementById('youtubeNotesConfirmLanguage');
+  assert.equal(t.d.getElementById('youtubeNotesConfirm').open,true);
+  assert.equal(notice.hidden,false);
+  assert.equal(notice.textContent,'動画の言語が未設定のため、日本語（ja）に設定します');
+  assert.equal(yt.puts.length,0);
+  t.click('youtubeNotesConfirmSave');for(let i=0;i<6;i++)await tick();
+  assert.equal(yt.puts.length,1);
+  assert.equal(yt.puts[0].snippet.defaultAudioLanguage,'ja');
+  assert.match(t.d.getElementById('youtubeNotesStatus').textContent,/読み戻して一致を確認しました（3件）/);
+  // After the readback the language is set, so the next confirmation shows no notice.
+  t.click('youtubeNotesClear');t.click('youtubeNotesSave');await tick();
+  assert.equal(notice.hidden,true);assert.equal(notice.textContent,'');
+  assert.equal(t.errors.length,0);
+ }finally{t.close();}
+});
+
+test('an unknown save result locks writes, keeps the draft and offers read-only reload',async()=>{
+ const t=setup();try{
+  const yt=notesYouTube(t,{putStatus:503});
+  await connectAndSelect(t);
+  t.calls.players[0].time=30;
+  t.d.getElementById('youtubeNote').value='残すべき入力';t.click('youtubeNoteAdd');
+  t.click('youtubeNotesSave');await tick();await tick();t.click('youtubeNotesConfirmSave');for(let i=0;i<6;i++)await tick();
+  assert.equal(yt.puts.length,1);
+  assert.match(t.d.getElementById('youtubeNotesStatus').textContent,/保存結果を確認できませんでした.*自動の再送はしません/);
+  assert.ok(noteTexts(t).includes('残すべき入力'));
+  assert.equal(t.d.getElementById('youtubeNotesSave').disabled,true);
+  assert.equal(t.d.getElementById('youtubeNoteAdd').disabled,true);
+  t.click('youtubeNotesReload');await tick();await tick();
+  assert.equal(yt.puts.length,1);
+  assert.ok(noteTexts(t).includes('残すべき入力'),'unsaved note survives reload');
+  assert.equal(t.d.getElementById('youtubeNotesSave').disabled,false);
+  assert.equal(t.errors.length,0);
+ }finally{t.close();}
+});
+
+test('another channel, a changed video, cached view and an unreadable block never write',async()=>{
+ const other=setup();try{
+  const yt=notesYouTube(other,{channel:'UC_someone_else'});
+  await connectAndSelect(other);
+  other.calls.players[0].time=3;other.d.getElementById('youtubeNote').value='x';other.click('youtubeNoteAdd');
+  other.click('youtubeNotesSave');await tick();await tick();
+  assert.equal(other.d.getElementById('youtubeNotesConfirm').open,false);
+  assert.match(other.d.getElementById('youtubeNotesStatus').textContent,/所有チャンネルと一致しません/);
+  assert.equal(yt.puts.length,0);
+ }finally{other.close();}
+ const changed=setup();try{
+  const yt=notesYouTube(changed);
+  await connectAndSelect(changed);
+  changed.calls.players[0].time=3;changed.d.getElementById('youtubeNote').value='y';changed.click('youtubeNoteAdd');
+  yt.detail={...yt.detail,snippet:{...yt.detail.snippet,title:'iPhoneで変更'}};
+  changed.click('youtubeNotesSave');await tick();await tick();changed.click('youtubeNotesConfirmSave');for(let i=0;i<4;i++)await tick();
+  assert.equal(yt.puts.length,0);
+  assert.match(changed.d.getElementById('youtubeNotesStatus').textContent,/ほかの端末などで更新されています/);
+  assert.ok(noteTexts(changed).includes('y'));
+ }finally{changed.close();}
+ const cached=setup();try{
+  const yt=notesYouTube(cached);
+  cached.click('youtubeOpen');cached.d.querySelector('.youtube-card').click();await tick();
+  assert.match(cached.d.getElementById('youtubeNotesStatus').textContent,/Google接続が必要です/);
+  assert.equal(cached.d.getElementById('youtubeNoteAdd').disabled,true);
+  assert.deepEqual(yt.log,[]);
+ }finally{cached.close();}
+ const broken=setup();try{
+  const yt=notesYouTube(broken);
+  yt.detail.snippet.description+='\n手で追記';
+  await connectAndSelect(broken);
+  assert.match(broken.d.getElementById('youtubeNotesStatus').textContent,/安全に読み取れないため.*停止しました/);
+  assert.equal(broken.d.getElementById('youtubeNoteAdd').disabled,true);
+  assert.equal(broken.d.getElementById('youtubeNotesClear').disabled,true);
+  assert.equal(yt.puts.length,0);
+ }finally{broken.close();}
+});
+// Stale write authorization after a Google reconnect (PR #34 re-review).
+async function stageNoteForSave(t){
+ await connectAndSelect(t);
+ t.calls.players[0].time=7;t.d.getElementById('youtubeNote').value='再接続テスト';t.click('youtubeNoteAdd');
+}
+const settle=async(n=6)=>{for(let i=0;i<n;i++)await tick();};
+
+test('reconnecting discards the write token and a pending save approval; the next save asks Google again',async()=>{
+ const t=setup();try{
+  const yt=notesYouTube(t);
+  await stageNoteForSave(t);
+  t.click('youtubeNotesSave');await settle(2);
+  assert.equal(t.d.getElementById('youtubeNotesConfirm').open,true);
+  const oauthBefore=t.calls.oauth;
+  t.d.getElementById('youtubeClientId').value='12345-test.apps.googleusercontent.com';
+  t.click('youtubeConnect');await settle(2);
+  assert.equal(t.d.getElementById('youtubeNotesConfirm').open,false);
+  t.click('youtubeNotesConfirmSave');await settle();
+  assert.equal(yt.puts.length,0,'stale approval cannot write');
+  t.click('youtubeNotesSave');await settle(2);
+  assert.equal(t.calls.oauth,oauthBefore+2,'reconnect plus a fresh write authorization request');
+  assert.equal(t.d.getElementById('youtubeNotesConfirm').open,true);
+  t.click('youtubeNotesConfirmSave');await settle();
+  assert.equal(yt.puts.length,1);
+  assert.equal(t.errors.length,0);
+ }finally{t.close();}
+});
+
+test('a late write-authorization callback after reconnect does not restore authorization',async()=>{
+ const t=setup();try{
+  const yt=notesYouTube(t);
+  await stageNoteForSave(t);
+  const deferred=[];const oauth=t.w.google.accounts.oauth2;const original=oauth.initTokenClient;
+  oauth.initTokenClient=config=>config.scope.includes('force-ssl')?
+   {requestAccessToken:()=>{deferred.push(config.callback);}}:original(config);
+  t.click('youtubeNotesSave');await settle(2);
+  assert.equal(deferred.length,1);
+  t.d.getElementById('youtubeClientId').value='12345-test.apps.googleusercontent.com';
+  t.click('youtubeConnect');await settle(2);
+  deferred[0]({access_token:'LATE_STALE_TOKEN'});await settle();
+  assert.match(t.d.getElementById('youtubeNotesStatus').textContent,/Google接続が変わったため、保存用の権限を破棄しました/);
+  assert.equal(t.d.getElementById('youtubeNotesConfirm').open,false);
+  assert.ok(!yt.log.some(e=>e==='GET channels id'),'stale token is never used');
+  t.click('youtubeNotesSave');await settle(2);
+  assert.equal(deferred.length,2,'authorization is requested again');
+  assert.equal(yt.puts.length,0);
+  assert.equal(t.errors.length,0);
+ }finally{t.close();}
+});
+
+test('a session change between approval and PUT stops before writing and keeps the input',async()=>{
+ const t=setup();try{
+  const yt=notesYouTube(t);
+  await stageNoteForSave(t);
+  t.click('youtubeNotesSave');await settle(2);
+  const readsBefore=yt.reads;
+  yt.onDetailRead=n=>{if(n===readsBefore+1){
+   t.d.getElementById('youtubeClientId').value='12345-test.apps.googleusercontent.com';t.click('youtubeConnect');}};
+  t.click('youtubeNotesConfirmSave');await settle(8);
+  assert.equal(yt.puts.length,0);
+  yt.onDetailRead=null;await settle(4);
+  assert.ok(noteTexts(t).includes('再接続テスト'),'unsaved note is kept');
+  assert.match(t.d.getElementById('youtubeNotesStatus').textContent,/未保存の変更が1件あります/);
+  assert.equal(t.errors.length,0);
  }finally{t.close();}
 });

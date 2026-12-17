@@ -11,6 +11,7 @@ on:
       - 'youtube-library-core.mjs'
       - 'youtube-library-cache.mjs'
       - 'youtube-seek-core.mjs'
+      - 'youtube-notes-core.mjs'
       - 'youtube-privacy.html'
       - 'youtube-share.html'
       - 'youtube-share.mjs'
