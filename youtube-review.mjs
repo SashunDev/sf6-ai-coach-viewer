@@ -5,7 +5,7 @@ import {playbackAction,playbackLabel,seekAnchor,restorePausedSeek} from "./youtu
 import {SCOPE,isClientId,gatherOwnUnlisted,isVideoId,safeThumbnail,filterVideosByTitle} from "./youtube-library-core.mjs";
 import {SEEK_SMALL,targetSeconds,secondsDisplay,classifyReportedSeek} from "./youtube-seek-core.mjs";
 import {readCache,writeCache,removeCache} from "./youtube-library-cache.mjs";
-import {WRITE_SCOPE,VIDEO_PARTS,MAX_NOTES,parseDescription,sortNotes,diffNotes,newNote,editNote,saveNotes} from "./youtube-notes-core.mjs";
+import {WRITE_SCOPE,VIDEO_PARTS,MAX_NOTES,audioLanguageUnset,parseDescription,sortNotes,diffNotes,newNote,editNote,saveNotes} from "./youtube-notes-core.mjs";
 
 const $=id=>document.getElementById(id);
 const PUBLIC_ID_KEY="sf6-coach-public-google-oauth-client-id-v1";
@@ -691,7 +691,6 @@ $("youtubeCopy").addEventListener("click",()=>void copyHandoff(handoffText(),"�
 const NOTE_ERRORS={
  videoMismatch:"選択中の動画と保存先が一致しません。",
  channelMismatch:"接続したGoogleアカウントのチャンネルが、この動画の所有チャンネルと一致しません。",
- audioLanguageMissing:"この動画の言語が未設定のため保存できません。YouTube Studioで動画の言語を設定してから再読込してください。",
  descriptionTooLong:"説明欄の上限（5000バイト）を超えるため保存できません。メモを短くしてください。",
  snippetIncomplete:"動画の情報を完全に読み取れないため保存できません。",
  originInvalid:"説明欄のメモ欄以外に識別子が含まれているため保存できません。",
@@ -945,6 +944,9 @@ $("youtubeNotesSave").addEventListener("click",async()=>{
  $("youtubeNotesConfirmVideo").textContent="動画："+String(video.title||"(無題)");
  $("youtubeNotesConfirmCount").textContent="保存済み "+entry.saved.length+"件 → 保存後 "+entry.working.length+"件"+
    (entry.working.length?"":"（説明欄からメモ欄を取り除き、元の説明文だけに戻します）");
+ const language=$("youtubeNotesConfirmLanguage");
+ language.hidden=!audioLanguageUnset(entry.base.snippet);
+ language.textContent=language.hidden?"":"動画の言語が未設定のため、日本語（ja）に設定します";
  const changes=$("youtubeNotesConfirmChanges");changes.replaceChildren();
  for(const [kind,notes] of [["追加",diff.added],["編集",diff.edited],["削除",diff.removed]]){
    for(const note of notes){

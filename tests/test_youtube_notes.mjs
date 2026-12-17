@@ -91,11 +91,42 @@ test("protected comparison accepts only the written description and its tracked 
  }
 });
 
-test("writable body resends every writable snippet field and requires a set language",()=>{
+test("writable body resends every writable snippet field",()=>{
  const body=core.writableBody(video(),"新しい説明");
  assert.deepEqual(body,{id:VIDEO,snippet:{title:"合成",categoryId:"20",description:"新しい説明",defaultAudioLanguage:"ja",tags:["SF6"],defaultLanguage:"ja"}});
- const unset=video();delete unset.snippet.defaultAudioLanguage;
- assert.throws(()=>core.writableBody(unset,"x"),{code:"audioLanguageMissing"});
+});
+
+test("an unset or empty audio language is written as ja and a set one is kept",()=>{
+ for(const value of [undefined,""," "]){
+  const unset=video();
+  if(value===undefined)delete unset.snippet.defaultAudioLanguage;else unset.snippet.defaultAudioLanguage=value;
+  assert.equal(core.writableBody(unset,"x").snippet.defaultAudioLanguage,"ja");
+ }
+ const english=video();english.snippet.defaultAudioLanguage="en";
+ assert.equal(core.writableBody(english,"x").snippet.defaultAudioLanguage,"en");
+});
+
+test("protected comparison accepts unset -> ja only, never another language or a changed set value",()=>{
+ const sent=core.composeDescription(origin,[noteA]);
+ for(const value of [undefined,""]){
+  const base=video();
+  if(value===undefined)delete base.snippet.defaultAudioLanguage;else base.snippet.defaultAudioLanguage=value;
+  const after=video(sent,{etag:"e1"});
+  assert.equal(core.protectedVideo(base,after,sent),true);
+  for(const other of ["en","ja-JP"]){
+   after.snippet.defaultAudioLanguage=other;
+   assert.equal(core.protectedVideo(base,after,sent),false);
+  }
+  after.snippet.defaultAudioLanguage="ja";after.snippet.title="変更";
+  assert.equal(core.protectedVideo(base,after,sent),false);
+ }
+ const english=video();english.snippet.defaultAudioLanguage="en";
+ const kept=video(sent);kept.snippet.defaultAudioLanguage="en";
+ assert.equal(core.protectedVideo(english,kept,sent),true);
+ for(const change of [v=>{v.snippet.defaultAudioLanguage="ja";},v=>{delete v.snippet.defaultAudioLanguage;}]){
+  const candidate=structuredClone(kept);change(candidate);
+  assert.equal(core.protectedVideo(english,candidate,sent),false);
+ }
 });
 
 function youtube(initial,{stale=0,putStatus=200,putThrows=false,ack=true,afterPut}={}){

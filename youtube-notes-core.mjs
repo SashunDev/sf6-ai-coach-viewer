@@ -121,10 +121,15 @@ function trackedLocalization(expected,actual,description){
  now.description=before.description;
  return true;
 }
-// True when `after` equals `baseline` except for the written description.
+export function audioLanguageUnset(snippet){
+ return typeof snippet?.defaultAudioLanguage!=="string"||!snippet.defaultAudioLanguage.trim();
+}
+// True when `after` equals `baseline` except for the written description and,
+// only if the baseline had no audio language, the approved unset -> ja default.
 export function protectedVideo(baseline,after,description){
  const expected=snapshot(baseline),actual=snapshot(after);
  if(!plain(actual.snippet))return false;
+ if(audioLanguageUnset(expected.snippet)&&actual.snippet.defaultAudioLanguage==="ja")expected.snippet.defaultAudioLanguage="ja";
  if(expected.snippet.localized?.description===expected.snippet.description&&
     actual.snippet.localized?.description===description)actual.snippet.localized.description=expected.snippet.localized.description;
  trackedLocalization(expected,actual,description);
@@ -136,9 +141,8 @@ export function protectedVideo(baseline,after,description){
 export function writableBody(video,description){
  const snippet=video?.snippet;
  if(!plain(snippet)||typeof snippet.title!=="string"||snippet.categoryId===undefined)fail("snippetIncomplete");
- // Verified precondition: without a set video language the write is refused.
- if(typeof snippet.defaultAudioLanguage!=="string"||!snippet.defaultAudioLanguage.trim())fail("audioLanguageMissing");
- const body={title:snippet.title,categoryId:snippet.categoryId,description,defaultAudioLanguage:snippet.defaultAudioLanguage};
+ // Owner-approved exception (#33): an unset video language is saved as ja; a set one is kept.
+ const body={title:snippet.title,categoryId:snippet.categoryId,description,defaultAudioLanguage:audioLanguageUnset(snippet)?"ja":snippet.defaultAudioLanguage};
  for(const field of ["tags","defaultLanguage"])if(Object.hasOwn(snippet,field))body[field]=snippet[field];
  return {id:video.id,snippet:body};
 }

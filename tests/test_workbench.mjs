@@ -411,6 +411,30 @@ test('add, edit, delete and delete-all save once each after confirmation and res
  }finally{t.close();}
 });
 
+test('the save confirmation discloses unset -> ja and the single PUT sends ja',async()=>{
+ const t=setup();try{
+  const yt=notesYouTube(t);
+  delete yt.detail.snippet.defaultAudioLanguage;
+  await connectAndSelect(t);
+  t.calls.players[0].time=30;
+  t.d.getElementById('youtubeNote').value='言語未設定の動画のメモ';t.click('youtubeNoteAdd');
+  t.click('youtubeNotesSave');await tick();await tick();
+  const notice=t.d.getElementById('youtubeNotesConfirmLanguage');
+  assert.equal(t.d.getElementById('youtubeNotesConfirm').open,true);
+  assert.equal(notice.hidden,false);
+  assert.equal(notice.textContent,'動画の言語が未設定のため、日本語（ja）に設定します');
+  assert.equal(yt.puts.length,0);
+  t.click('youtubeNotesConfirmSave');for(let i=0;i<6;i++)await tick();
+  assert.equal(yt.puts.length,1);
+  assert.equal(yt.puts[0].snippet.defaultAudioLanguage,'ja');
+  assert.match(t.d.getElementById('youtubeNotesStatus').textContent,/読み戻して一致を確認しました（3件）/);
+  // After the readback the language is set, so the next confirmation shows no notice.
+  t.click('youtubeNotesClear');t.click('youtubeNotesSave');await tick();
+  assert.equal(notice.hidden,true);assert.equal(notice.textContent,'');
+  assert.equal(t.errors.length,0);
+ }finally{t.close();}
+});
+
 test('an unknown save result locks writes, keeps the draft and offers read-only reload',async()=>{
  const t=setup();try{
   const yt=notesYouTube(t,{putStatus:503});
