@@ -558,3 +558,140 @@ test('a session change between approval and PUT stops before writing and keeps t
   assert.equal(t.errors.length,0);
  }finally{t.close();}
 });
+// Issue #35: bulk copy of the saved notes of the selected video.
+const copyAllButton=t=>t.d.getElementById('youtubeNotesCopyAll');
+const copyAllStatusText=t=>t.d.getElementById('youtubeNotesCopyStatus').textContent;
+const bulkHeader=title=>'SF6 AI Coach レビュー引き継ぎ\n動画名: '+title+'\n動画URL: https://www.youtube.com/watch?v='+videos[0].id+'\n';
+const bulkFooter='\n\n※時刻は保存したメモの時刻（近似）です。URLの再生開始は秒単位です。\n※映像をChatGPTが自動確認したわけではありません。';
+const bulkBlock=(n,time,sec,text)=>'【メモ'+n+'】\n時刻: '+time+'\n再生URL: https://www.youtube.com/watch?v='+videos[0].id+'&t='+sec+'s\n振り返り: '+text;
+
+test('bulk copy outputs the saved notes in the exact format without extra API calls or PUT, and keeps per-note copy unchanged',async()=>{
+ const t=setup();try{
+  const yt=notesYouTube(t);
+  assert.equal(copyAllButton(t).disabled,true);
+  await connectAndSelect(t);
+  assert.equal(copyAllButton(t).textContent,'全メモをChatGPT用にコピー');
+  assert.equal(copyAllButton(t).disabled,false);
+  const apiBefore=yt.log.length;
+  t.click('youtubeNotesCopyAll');await tick();
+  assert.equal(t.calls.copies.at(-1),bulkHeader(videos[0].title)+'メモ件数: 2件\n\n'+
+   bulkBlock(1,'00:05.000',5,'既存メモA')+'\n\n'+bulkBlock(2,'00:12.000',12,'既存メモB')+bulkFooter);
+  assert.equal(copyAllStatusText(t),'2件のメモをコピーしました。ChatGPTへの送信は手動です。');
+  assert.equal(yt.log.length,apiBefore);
+  // Individual copy output is unchanged.
+  [...t.d.querySelectorAll('#youtubeNoteList .note-item')][0].querySelectorAll('.note-actions button')[2].click();await tick();
+  assert.equal(t.calls.copies.at(-1),'SF6 AI Coach レビュー引き継ぎ\n動画名: '+videos[0].title+
+   '\n動画URL: https://www.youtube.com/watch?v='+videos[0].id+'&t=5s（URLの再生開始は秒単位）\n時刻: 00:05.000（保存したメモの時刻・近似）\n振り返り: 既存メモA\n※映像をChatGPTが自動確認したわけではありません。');
+  assert.equal(t.errors.length,0);
+ }finally{t.close();}
+});
+
+test('bulk copy is disabled with zero notes, while loading, and after a read error',async()=>{
+ const t=setup();try{
+  const yt=notesYouTube(t,{description:'元説明欄'});
+  yt.detail.snippet.description=yt.origin;yt.detail.snippet.localized.description=yt.origin;
+  await connectAndSelect(t);
+  assert.deepEqual(noteTexts(t),[]);
+  assert.equal(copyAllButton(t).disabled,true);
+  // Unsaved additions alone do not enable it.
+  t.calls.players[0].time=3;t.d.getElementById('youtubeNote').value='未保存のみ';t.click('youtubeNoteAdd');
+  assert.equal(copyAllButton(t).disabled,true);
+ }finally{t.close();}
+ const e=setup();try{
+  notesYouTube(e);
+  e.w.fetch=async()=>new Response('{}',{status:500});
+  await connectAndSelect(e);
+  assert.equal(copyAllButton(e).disabled,true);
+ }finally{e.close();}
+ const l=setup();try{
+  const yt=notesYouTube(l);
+  let release;const gate=new Promise(r=>{release=r;});
+  const inner=l.w.fetch;
+  l.w.fetch=async(url,init)=>{if(new URL(url).searchParams.get('part')===notesCore.VIDEO_PARTS)await gate;return inner(url,init);};
+  await connectAndSelect(l);
+  assert.equal(copyAllButton(l).disabled,true);
+  release();await settle();
+  assert.equal(copyAllButton(l).disabled,false);
+  assert.ok(yt);
+ }finally{l.close();}
+});
+
+test('bulk copy reflects the saved content right after add, edit and delete, and ignores unsaved changes meanwhile',async()=>{
+ const t=setup();try{
+  const yt=notesYouTube(t);
+  await connectAndSelect(t);
+  const items=()=>[...t.d.querySelectorAll('#youtubeNoteList .note-item')];
+  // Unsaved add + edit + delete: the copy is the last saved content.
+  t.calls.players[0].time=42.5;
+  t.d.getElementById('youtubeNote').value='未保存の追加';t.click('youtubeNoteAdd');
+  items()[1].querySelector('.note-actions button').click();
+  items()[1].querySelector('textarea').value='未保存の編集';
+  items()[1].querySelector('.note-actions button').click();
+  items()[0].querySelectorAll('.note-actions button')[1].click();
+  assert.deepEqual(noteTexts(t),['未保存の編集','未保存の追加']);
+  t.click('youtubeNotesCopyAll');await tick();
+  let copied=t.calls.copies.at(-1);
+  assert.match(copied,/メモ件数: 2件/);assert.match(copied,/振り返り: 既存メモA/);assert.match(copied,/振り返り: 既存メモB/);
+  assert.ok(!/未保存の/.test(copied));
+  assert.match(copyAllStatusText(t),/2件のメモをコピーしました。（未保存の変更は含まれません）/);
+  // Save, then the very next bulk copy shows exactly the newly saved notes.
+  t.click('youtubeNotesSave');await tick();await tick();
+  t.click('youtubeNotesConfirmSave');await settle(8);
+  assert.equal(yt.puts.length,1);
+  assert.equal(copyAllButton(t).disabled,false);
+  t.click('youtubeNotesCopyAll');await tick();
+  copied=t.calls.copies.at(-1);
+  assert.match(copied,/メモ件数: 2件/);
+  assert.ok(!/既存メモA/.test(copied));
+  assert.ok(copied.indexOf('振り返り: 未保存の編集')<copied.indexOf('振り返り: 未保存の追加'));
+  assert.match(copied,/時刻: 00:12\.000[\s\S]*時刻: 00:42\.500/);
+  assert.equal(copyAllStatusText(t),'2件のメモをコピーしました。ChatGPTへの送信は手動です。');
+  // Delete everything and save: nothing left to copy.
+  t.click('youtubeNotesClear');t.click('youtubeNotesSave');await tick();
+  t.click('youtubeNotesConfirmSave');await settle(8);
+  assert.equal(copyAllButton(t).disabled,true);
+  assert.equal(t.errors.length,0);
+ }finally{t.close();}
+});
+
+test('bulk copy never mixes notes of another video after switching',async()=>{
+ const t=setup();try{
+  const yt=notesYouTube(t);
+  await connectAndSelect(t);
+  t.click('youtubeNotesCopyAll');await tick();
+  assert.match(copyAllStatusText(t),/2件/);
+  const other=JSON.parse(JSON.stringify(yt.detail));
+  const at='2026-12-16T00:00:00.000Z';
+  other.id=videos[1].id;other.snippet.title=videos[1].title;
+  other.snippet.description=notesCore.composeDescription('別動画',[{id:'cccccccc-0000-4000-8000-000000000003',timestamp_ms:7000,content:'別動画のメモ',created_at:at,updated_at:at}]);
+  other.snippet.localized.description=other.snippet.description;
+  yt.detail=other;
+  t.d.querySelectorAll('.youtube-card')[1].click();await settle();
+  assert.deepEqual(noteTexts(t),['別動画のメモ']);
+  assert.equal(copyAllStatusText(t),'');
+  t.click('youtubeNotesCopyAll');await tick();
+  const copied=t.calls.copies.at(-1);
+  assert.match(copied,/動画名: 合成テスト：起き攻め/);
+  assert.match(copied,/動画URL: https:\/\/www\.youtube\.com\/watch\?v=BBBBBBBBBBB\n/);
+  assert.match(copied,/メモ件数: 1件/);
+  assert.ok(!/既存メモ/.test(copied)&&!copied.includes(videos[0].id));
+  assert.equal(t.errors.length,0);
+ }finally{t.close();}
+});
+
+test('bulk copy indents multi-line bodies and falls back to the manual field when the clipboard is denied',async()=>{
+ const t=setup();try{
+  const yt=notesYouTube(t);
+  const at='2026-12-16T00:00:00.000Z';
+  yt.detail.snippet.description=notesCore.composeDescription('元',[{id:'dddddddd-0000-4000-8000-000000000004',timestamp_ms:1234,content:'1行目\n【メモ9】紛らわしい行',created_at:at,updated_at:at}]);
+  yt.detail.snippet.localized.description=yt.detail.snippet.description;
+  await connectAndSelect(t);
+  Object.defineProperty(t.w.navigator,'clipboard',{value:{writeText:async()=>{throw Error('denied');}}});
+  t.click('youtubeNotesCopyAll');await tick();
+  const text=t.d.getElementById('youtubeHandoff').value;
+  assert.ok(text.includes('時刻: 00:01.234\n再生URL: https://www.youtube.com/watch?v=AAAAAAAAAAA&t=1s\n振り返り: 1行目\n  【メモ9】紛らわしい行'+bulkFooter));
+  assert.equal(t.d.getElementById('youtubeHandoffFallback').open,true);
+  assert.match(copyAllStatusText(t),/自動コピーできませんでした|自動コピーが制限/);
+  assert.equal(t.errors.length,0);
+ }finally{t.close();}
+});
