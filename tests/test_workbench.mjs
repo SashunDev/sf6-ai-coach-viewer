@@ -604,7 +604,7 @@ test('bulk copy is disabled with zero notes, while loading, and after a read err
   assert.equal(copyAllButton(e).disabled,true);
  }finally{e.close();}
  const l=setup();try{
-  const yt=notesYouTube(l);
+  notesYouTube(l);
   let release;const gate=new Promise(r=>{release=r;});
   const inner=l.w.fetch;
   l.w.fetch=async(url,init)=>{if(new URL(url).searchParams.get('part')===notesCore.VIDEO_PARTS)await gate;return inner(url,init);};
@@ -612,8 +612,31 @@ test('bulk copy is disabled with zero notes, while loading, and after a read err
   assert.equal(copyAllButton(l).disabled,true);
   release();await settle();
   assert.equal(copyAllButton(l).disabled,false);
-  assert.ok(yt);
  }finally{l.close();}
+ // While a save is in flight (PUT held), the button is disabled; it returns afterwards.
+ const s=setup();try{
+  notesYouTube(s);
+  await connectAndSelect(s);
+  s.calls.players[0].time=9;s.d.getElementById('youtubeNote').value='保存中テスト';s.click('youtubeNoteAdd');
+  assert.equal(copyAllButton(s).disabled,false);
+  let releasePut;const putGate=new Promise(r=>{releasePut=r;});
+  const inner=s.w.fetch;
+  s.w.fetch=async(url,init={})=>{if(init.method==='PUT')await putGate;return inner(url,init);};
+  s.click('youtubeNotesSave');await tick();await tick();
+  s.click('youtubeNotesConfirmSave');await settle(4);
+  assert.match(s.d.getElementById('youtubeNotesStatus').textContent,/保存中/);
+  assert.equal(copyAllButton(s).disabled,true);
+  releasePut();await settle(10);
+  assert.equal(copyAllButton(s).disabled,false);
+ }finally{s.close();}
+ // After disconnecting, the button is disabled again.
+ const u=setup();try{
+  notesYouTube(u);
+  await connectAndSelect(u);
+  assert.equal(copyAllButton(u).disabled,false);
+  u.click('youtubeRevoke');await settle();
+  assert.equal(copyAllButton(u).disabled,true);
+ }finally{u.close();}
 });
 
 test('bulk copy reflects the saved content right after add, edit and delete, and ignores unsaved changes meanwhile',async()=>{
