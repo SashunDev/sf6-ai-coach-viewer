@@ -649,9 +649,10 @@ function millisDisplay(millis){
  return String(Math.floor(whole/60)).padStart(2,"0")+":"+
    String(whole%60).padStart(2,"0")+"."+String(millis%1000).padStart(3,"0");
 }
+const handoffTitle=video=>String(video.title||"(無題)").replace(/[\r\n\t]+/g," ").slice(0,160);
 function handoffFor(millis,noteText,{source="YouTube公式プレイヤーのAPI報告時刻・近似",requested=null}={}){
  if(!state.selected||!Number.isSafeInteger(millis)||millis<0)return null;
- const title=String(state.selected.title||"(無題)").replace(/[\r\n\t]+/g," ").slice(0,160);
+ const title=handoffTitle(state.selected);
  const note=String(noteText||"").trim().slice(0,600);
  return "SF6 AI Coach レビュー引き継ぎ\n"+
   "動画名: "+title+"\n"+
@@ -671,16 +672,18 @@ function handoffText(){
  const millis=Math.round(current*1000);
  return handoffFor(millis,$("youtubeNote").value,{requested});
 }
-async function copyHandoff(content,done){
- if(!content)return;
+async function copyHandoff(content,done,report=playback){
+ if(!content)return false;
  $("youtubeHandoff").value=content;
  try{
    await navigator.clipboard.writeText(content);
-   playback(done);
+   report(done);
+   return true;
  }catch{
-   playback("自動コピーが制限されました。下のテキスト欄から手動でコピーしてください。");
+   report("自動コピーが制限されました。下のテキスト欄から手動でコピーしてください。");
    if($("youtubeHandoffFallback"))$("youtubeHandoffFallback").open=true;
    $("youtubeHandoff").focus();$("youtubeHandoff").select();
+   return false;
  }
 }
 $("youtubeCopy").addEventListener("click",()=>void copyHandoff(handoffText(),"引き継ぎテキストをコピーしました。ChatGPTへの送信は手動です。"));
@@ -706,6 +709,39 @@ function notesEntry(video){
 }
 const currentEntry=()=>state.selected?state.notes.get(state.selected.id)||null:null;
 const notesStatus=message=>{$("youtubeNotesStatus").textContent=message;};
+const copyAllStatus=message=>{$("youtubeNotesCopyStatus").textContent=message;};
+// Bulk copy output uses only the notes confirmed saved on YouTube (entry.saved),
+// never the in-tab draft (entry.working).
+function bulkHandoffText(video,savedNotes){
+ const notes=sortNotes(savedNotes);
+ if(!video||!notes.length)return null;
+ const base="https://www.youtube.com/watch?v="+video.id;
+ const blocks=notes.map((note,index)=>{
+   const body=String(note.content||"").trim()||"この時刻の判断を振り返りたい。";
+   return "【メモ"+(index+1)+"】\n"+
+     "時刻: "+millisDisplay(note.timestamp_ms)+"\n"+
+     "再生URL: "+base+"&t="+Math.floor(note.timestamp_ms/1000)+"s\n"+
+     "振り返り: "+body.split(/\r\n|\r|\n/).join("\n  ");
+ });
+ return "SF6 AI Coach レビュー引き継ぎ\n"+
+  "動画名: "+handoffTitle(video)+"\n"+
+  "動画URL: "+base+"\n"+
+  "メモ件数: "+notes.length+"件\n\n"+
+  blocks.join("\n\n")+"\n\n"+
+  "※時刻は保存したメモの時刻（近似）です。URLの再生開始は秒単位です。\n"+
+  "※映像をChatGPTが自動確認したわけではありません。";
+}
+const canCopyAll=entry=>!!(state.active&&state.selected&&entry&&entry.videoId===state.selected.id&&entry.phase==="ready"&&entry.saved.length>0);
+$("youtubeNotesCopyAll").addEventListener("click",async()=>{
+ const entry=currentEntry();
+ if(!canCopyAll(entry))return;
+ const count=entry.saved.length;
+ const extra=unsavedCount(entry)?"（未保存の変更は含まれません）":"";
+ await copyHandoff(bulkHandoffText(state.selected,entry.saved),
+   count+"件のメモをコピーしました。"+extra+"ChatGPTへの送信は手動です。",copyAllStatus);
+ // A late clipboard result must not label a different video.
+ if(currentEntry()!==entry)copyAllStatus("");
+});
 function unsavedCount(entry){
  if(!entry?.working)return 0;
  const diff=diffNotes(entry.saved,entry.working);
@@ -770,11 +806,13 @@ function renderNotesControls(){
  $("youtubeNotesDiscard").disabled=!ready||!changes;
  $("youtubeNotesClear").disabled=!ready||!entry.working.length;
  $("youtubeNotesReload").disabled=!(state.active&&entry&&!["loading","saving"].includes(entry.phase));
+ $("youtubeNotesCopyAll").disabled=!canCopyAll(entry);
  $("youtubeNotesSave").textContent=changes?"YouTubeに保存（変更"+changes+"件）":"YouTubeに保存";
  for(const button of document.querySelectorAll("#youtubeNoteList .note-time"))button.disabled=!playerReady;
 }
 function renderNotes(){
  const list=$("youtubeNoteList");list.replaceChildren();
+ copyAllStatus("");
  const entry=currentEntry();
  if(!entry){notesStatus("動画を選択すると、この動画のメモを読み込みます。");renderNotesControls();return;}
  const changes=unsavedCount(entry);
