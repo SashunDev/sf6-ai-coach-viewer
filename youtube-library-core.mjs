@@ -75,6 +75,74 @@ export function filterVideosByTitle(videos,query){
     return terms.every(term=>title.includes(term));
   });
 }
+// Issue #39: owner library tabs by the player's own character. Adding a character
+// is one entry here (unique id, label, aliases, order); tabs and classification
+// are derived from it, and titles are reclassified whenever a list is loaded.
+export const CHARACTER_DEFINITIONS=Object.freeze([
+  Object.freeze({id:"ed",label:"エド",aliases:Object.freeze(["エド"]),order:10}),
+  Object.freeze({id:"honda",label:"本田",aliases:Object.freeze(["本田","エドモンド本田"]),order:20})
+]);
+export const DEFAULT_CHARACTER_ID="ed";
+export const OTHER_TAB_ID="other";
+const OTHER_TAB_LABEL="その他";
+const UNDECIDED_NAMES=["不明","未分類"];
+const characterKey=value=>String(value??"").normalize("NFC").replace(/[ \u3000]+/g," ").trim().toLocaleLowerCase("ja");
+const isCharacterName=value=>/[\p{L}\p{N}]/u.test(value)&&!UNDECIDED_NAMES.includes(characterKey(value));
+// Validate the definitions once. Throws on any ambiguity so the caller can fall
+// back to the plain list instead of showing a wrong classification.
+export function buildCharacterDictionary(definitions=CHARACTER_DEFINITIONS,defaultId=DEFAULT_CHARACTER_ID){
+  const fail=reason=>{throw Error("invalid character definitions: "+reason);};
+  if(!Array.isArray(definitions)||!definitions.length)fail("empty");
+  const ids=new Set(),orders=new Set(),labels=new Set(),aliases=new Map();
+  const reserved=[OTHER_TAB_LABEL,...UNDECIDED_NAMES].map(characterKey);
+  for(const definition of definitions){
+    const {id,label,order}=definition||{};
+    if(typeof id!=="string"||!/^[a-z0-9-]+$/.test(id)||id===OTHER_TAB_ID||ids.has(id))fail("id");
+    if(!Number.isInteger(order)||orders.has(order))fail("order");
+    const labelKey=typeof label==="string"?characterKey(label):"";
+    if(!labelKey||reserved.includes(labelKey)||labels.has(labelKey))fail("label");
+    if(!Array.isArray(definition.aliases)||!definition.aliases.length)fail("aliases");
+    for(const alias of definition.aliases){
+      const key=typeof alias==="string"?characterKey(alias):"";
+      if(!key||reserved.includes(key)||aliases.has(key))fail("alias");
+      aliases.set(key,id);
+    }
+    ids.add(id);orders.add(order);labels.add(labelKey);
+  }
+  if(!ids.has(defaultId))fail("default id");
+  const tabs=[...definitions].sort((a,b)=>a.order-b.order).map(({id,label})=>Object.freeze({id,label}));
+  tabs.push(Object.freeze({id:OTHER_TAB_ID,label:OTHER_TAB_LABEL}));
+  return Object.freeze({tabs:Object.freeze(tabs),aliases,defaultId});
+}
+// "YYYY-MM-DD HH:mm｜Self vs Opponent｜Result｜#N". Returns the normalized name
+// left of "vs", or null when the title does not determine the player's character.
+export function parseSelfCharacter(title){
+  const fields=String(title??"").split("｜");
+  if(fields.length!==4)return null;
+  const [dateTime,card,result,number]=fields;
+  const when=/^([0-9]{4})-([0-9]{2})-([0-9]{2}) ([0-9]{2}):([0-9]{2})$/.exec(dateTime);
+  if(!when||!result.trim()||!/^#[0-9]+$/.test(number))return null;
+  const [year,month,day,hour,minute]=when.slice(1).map(Number);
+  const date=new Date(0);date.setUTCFullYear(year,month-1,day);
+  if(date.getUTCMonth()!==month-1||date.getUTCDate()!==day||hour>23||minute>59)return null;
+  const words=card.split(/\s+/).filter(Boolean);
+  const versus=words.indexOf("vs");
+  if(versus<0||words.lastIndexOf("vs")!==versus)return null;
+  const self=words.slice(0,versus).join(" "),opponent=words.slice(versus+1).join(" ");
+  return isCharacterName(self)&&isCharacterName(opponent)?characterKey(self):null;
+}
+// Group already loaded videos without copying or reordering them. "other" holds
+// readable but unregistered characters; "unknown" holds undecidable titles.
+export function classifyVideos(videos,dictionary){
+  const characters=new Map(dictionary.tabs.filter(tab=>tab.id!==OTHER_TAB_ID).map(tab=>[tab.id,[]]));
+  const other=[],unknown=[];
+  for(const video of videos||[]){
+    const name=parseSelfCharacter(video?.title);
+    if(name===null)unknown.push(video);
+    else (characters.get(dictionary.aliases.get(name))||other).push(video);
+  }
+  return {characters,other,unknown};
+}
 export function mockCollection(){
   const id1="AAAAAAAAAAA",id2="BBBBBBBBBBB",id3="CCCCCCCCCCC";
   const rows=[{contentDetails:{videoId:id1}},{contentDetails:{videoId:id2}},{contentDetails:{videoId:id3}}];

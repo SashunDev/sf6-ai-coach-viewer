@@ -2,7 +2,7 @@ import {STUDIO_URL,studioSearchCandidate} from "./youtube-studio-support.mjs";
 import {playbackAction,playbackLabel,seekAnchor,restorePausedSeek} from "./youtube-player-controls.mjs";
 // Issue #18: optional owner-only YouTube review mode.
 // No OAuth secrets or Google access tokens are persisted; no YouTube media extraction.
-import {SCOPE,isClientId,gatherOwnUnlisted,isVideoId,safeThumbnail,filterVideosByTitle} from "./youtube-library-core.mjs";
+import {SCOPE,isClientId,gatherOwnUnlisted,isVideoId,safeThumbnail,filterVideosByTitle,CHARACTER_DEFINITIONS,DEFAULT_CHARACTER_ID,OTHER_TAB_ID,buildCharacterDictionary,classifyVideos} from "./youtube-library-core.mjs";
 import {SEEK_SMALL,targetSeconds,secondsDisplay,classifyReportedSeek} from "./youtube-seek-core.mjs";
 import {readCache,writeCache,removeCache} from "./youtube-library-cache.mjs";
 import {WRITE_SCOPE,VIDEO_PARTS,MAX_NOTES,audioLanguageUnset,parseDescription,sortNotes,diffNotes,newNote,editNote,saveNotes} from "./youtube-notes-core.mjs";
@@ -38,6 +38,9 @@ const state={
  gisPromise:null,ytPromise:null,player:null,playerReady:false,
  selected:null,selectionSerial:0,seekPlan:null,savedFootnote:null,
  cachedView:false,lastSyncedAt:null,
+ // Issue #39: listLoaded tells an empty result from "not fetched"; listStale
+ // marks a list kept after a failed refresh. classified is per videos array.
+ listLoaded:false,listStale:false,character:DEFAULT_CHARACTER_ID,classified:null,
  // Issue #33: per-video notes stay in tab memory until saved to YouTube.
  notes:new Map(),writeAuth:null,
  // Incremented whenever the Google session may change (reconnect, clear,
@@ -72,6 +75,7 @@ function restoreCachedList(){
  }
  state.videos=saved.items;
  state.partial=saved.partial;
+ state.listLoaded=true;state.listStale=false;
  state.cachedView=true;
  state.lastSyncedAt=saved.savedAt;
  $("youtubeKeepList").checked=true;
@@ -172,6 +176,8 @@ function clearSession(message="YouTube接続・一覧・保存分を消去しま
  state.controller=null;
  state.token=null;state.videos=[];state.partial=false;
  state.cachedView=false;state.lastSyncedAt=null;
+ state.listLoaded=false;state.listStale=false;state.character=DEFAULT_CHARACTER_ID;
+ $("youtubeCharacterTabs").scrollLeft=0;
  state.notes.clear();invalidateWriteAuth();
  if(eraseSaved)removeCache(localStore());
  $("youtubeKeepList").checked=false;
@@ -289,30 +295,102 @@ function ensureGoogleScript(){
  }).catch(e=>{state.gisPromise=null;throw e;});
  return state.gisPromise;
 }
+// Issue #39: invalid definitions must never hide videos; fall back to one list.
+let characters=null;
+try{characters=buildCharacterDictionary(CHARACTER_DEFINITIONS,DEFAULT_CHARACTER_ID);}catch{}
+// Scroll only the tab row, never the page.
+function revealTab(tab){
+ const row=$("youtubeCharacterTabs");
+ const outer=row.getBoundingClientRect(),inner=tab.getBoundingClientRect();
+ if(inner.left<outer.left)row.scrollLeft-=outer.left-inner.left;
+ else if(inner.right>outer.right)row.scrollLeft+=inner.right-outer.right;
+}
+function selectCharacter(id){
+ state.character=id;
+ render();
+}
+// Tabs are created once; search and list renders only update their state.
+function setupCharacterTabs(){
+ const row=$("youtubeCharacterTabs");
+ if(!characters){
+   row.hidden=true;
+   $("youtubeCharacterNotice").hidden=false;
+   $("youtubeCharacterNotice").textContent="キャラ別の分類を利用できないため、すべての動画を表示しています。";
+   return;
+ }
+ $("youtubeList").setAttribute("role","tabpanel");
+ const tabs=characters.tabs.map(({id,label})=>{
+   const tab=document.createElement("button");tab.type="button";tab.textContent=label;
+   tab.id="youtubeCharacter-"+id;tab.dataset.character=id;
+   tab.setAttribute("role","tab");tab.setAttribute("aria-controls","youtubeList");
+   row.append(tab);
+   return tab;
+ });
+ tabs.forEach((tab,index)=>{
+   tab.addEventListener("click",()=>{selectCharacter(tab.dataset.character);revealTab(tab);});
+   tab.addEventListener("focus",()=>revealTab(tab));
+   tab.addEventListener("keydown",event=>{
+     if(event.altKey||event.ctrlKey||event.metaKey)return;
+     const next={ArrowLeft:index-1,ArrowRight:index+1,Home:0,End:tabs.length-1}[event.key];
+     if(next===undefined)return;
+     event.preventDefault();
+     const target=tabs[(next+tabs.length)%tabs.length];
+     selectCharacter(target.dataset.character);
+     target.focus();revealTab(target);
+   });
+ });
+}
+function characterGroups(){
+ if(state.classified?.source!==state.videos)
+   state.classified={source:state.videos,...classifyVideos(state.videos,characters)};
+ if(state.character===OTHER_TAB_ID)
+   return [{heading:"ほかの使用キャラ",videos:state.classified.other},{heading:"未分類",videos:state.classified.unknown}];
+ return [{heading:null,videos:state.classified.characters.get(state.character)}];
+}
+function videoCard(video){
+ const b=document.createElement("button");b.type="button";b.className="youtube-card";
+ b.setAttribute("aria-label",video.title+"を公式YouTubeプレイヤーで開く");
+ b.setAttribute("aria-pressed",String(video.id===state.selected?.id));
+ if(safeThumbnail(video.thumbnail)){
+   const img=document.createElement("img");
+   img.src=video.thumbnail;img.alt="";img.loading="lazy";img.referrerPolicy="no-referrer";b.append(img);
+ }
+ const title=document.createElement("strong");title.textContent=video.title;b.append(title);
+ const date=document.createElement("small");date.textContent=(video.publishedAt||"投稿日不明").slice(0,10);b.append(date);
+ const prompt=document.createElement("span");prompt.textContent="公式プレイヤーで開く";b.append(prompt);
+ b.addEventListener("click",()=>void selectVideo(video));
+ return b;
+}
 function render(){
  const root=$("youtubeList");root.replaceChildren();
- const matching=filterVideosByTitle(state.videos,$("youtubeQuery").value);
- $("youtubeCount").textContent=state.videos.length
-  ?(state.cachedView?"前回保存 ":"限定公開 ")+state.videos.length+"件（絞り込み："+matching.length+"件）"+(state.partial?" / 上限到達：一部のみ":"")
+ const tab=characters?.tabs.find(item=>item.id===state.character);
+ for(const button of document.querySelectorAll("#youtubeCharacterTabs [role=tab]")){
+   const active=button.dataset.character===state.character;
+   button.setAttribute("aria-selected",String(active));button.tabIndex=active?0:-1;
+   if(active)root.setAttribute("aria-labelledby",button.id);
+ }
+ const groups=characters?characterGroups():[{heading:null,videos:state.videos}];
+ const query=$("youtubeQuery").value;
+ const shown=groups.map(group=>({heading:group.heading,videos:filterVideosByTitle(group.videos,query)}));
+ const count=list=>list.reduce((sum,group)=>sum+group.videos.length,0);
+ const inTab=count(groups),matched=count(shown);
+ $("youtubeCount").textContent=state.listLoaded
+  ?(state.cachedView?"前回保存 ":"限定公開 ")+state.videos.length+"件（"+(tab?tab.label+"："+inTab+"件・":"")+"絞り込み："+matched+"件）"+(state.partial?" / 上限到達：一部のみ":"")
   :"限定公開動画の一覧は未取得です。";
- if($("youtubeLibraryEmpty"))$("youtubeLibraryEmpty").hidden=state.videos.length>0;
- for(const video of matching){
-   const b=document.createElement("button");b.type="button";b.className="youtube-card";
-   b.setAttribute("aria-label",video.title+"を公式YouTubeプレイヤーで開く");
-   b.setAttribute("aria-pressed",String(video.id===state.selected?.id));
-   if(safeThumbnail(video.thumbnail)){
-     const img=document.createElement("img");
-     img.src=video.thumbnail;img.alt="";img.loading="lazy";img.referrerPolicy="no-referrer";b.append(img);
+ if($("youtubeLibraryEmpty"))$("youtubeLibraryEmpty").hidden=state.listLoaded;
+ for(const group of shown){
+   if(!group.videos.length)continue;
+   if(group.heading){
+     const heading=document.createElement("h3");heading.className="youtube-group-heading";heading.textContent=group.heading;root.append(heading);
    }
-   const title=document.createElement("strong");title.textContent=video.title;b.append(title);
-   const date=document.createElement("small");date.textContent=(video.publishedAt||"投稿日不明").slice(0,10);b.append(date);
-   const prompt=document.createElement("span");prompt.textContent="公式プレイヤーで開く";b.append(prompt);
-   b.addEventListener("click",()=>void selectVideo(video));
-   root.append(b);
+   for(const video of group.videos)root.append(videoCard(video));
  }
- if(state.videos.length&&!matching.length){
-   const msg=document.createElement("p");msg.textContent="検索条件に一致する動画はありません。";root.append(msg);
- }
+ let empty="";
+ if(state.listLoaded&&tab&&!inTab)
+   empty=state.cachedView||state.partial||state.listStale
+     ?"表示中の一覧に"+tab.label+"の動画はありません":tab.label+"の動画はまだありません";
+ else if(inTab&&!matched)empty="検索条件に一致する動画はありません。";
+ if(empty){const msg=document.createElement("p");msg.textContent=empty;root.append(msg);}
 }
 $("youtubeQuery").addEventListener("input",render);
 async function youtubeApi(resource,params,signal,epoch,token){
@@ -346,6 +424,7 @@ async function listOwnVideos(epoch,token){
    );
    if(epoch!==state.epoch||ctrl.signal.aborted||state.token!==token)return;
    state.videos=result.items;state.partial=result.partial;
+   state.listLoaded=true;state.listStale=false;
    state.cachedView=false;state.lastSyncedAt=Date.now();
    if(state.selected&&!result.items.some(v=>v.id===state.selected.id))clearPlayer();
    if($("youtubeKeepList").checked){
@@ -371,7 +450,9 @@ async function listOwnVideos(epoch,token){
      cacheStatus();
    }else if(state.videos.length){
      status("再取得できませんでした。現在表示中の一覧は更新されていません："+message.slice(0,110));
+     state.listStale=true;render();
    }else{
+     state.listStale=true;
      state.videos=[];render();clearPlayer();
    }
  }finally{if(state.controller===ctrl)state.controller=null;}
@@ -1052,6 +1133,7 @@ window.setInterval(()=>{
 },500);
 // Purge expired/invalid metadata on every visit without bypassing mode choice.
 readCache(localStore());
+setupCharacterTabs();
 render();buttons();
 // Entry always offers the mode choice. Cached metadata is restored only when
 // the owner opens YouTube; neither cache nor a plain visit initiates OAuth.

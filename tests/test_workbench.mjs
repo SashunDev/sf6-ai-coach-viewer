@@ -14,8 +14,9 @@ const html=readFileSync(new URL('../index.html',import.meta.url),'utf8');
 const module=readFileSync(new URL('../youtube-review.mjs',import.meta.url),'utf8')
  .replace(/^import \{([^}]+)\} from "\.\/([^\"]+)";/gm,(_line,names,file)=>
   'const {'+names+'}=window.__dependencies['+JSON.stringify(file)+'];');
-const videos=[{id:'AAAAAAAAAAA',title:'合成テスト：対空の確認',publishedAt:'2026-11-15T00:00:00Z',thumbnail:''},
- {id:'BBBBBBBBBBB',title:'合成テスト：起き攻め',publishedAt:'2026-11-14T00:00:00Z',thumbnail:''}];
+// Issue #39: fixtures use the upload title format so they appear in the initial エド tab.
+const videos=[{id:'AAAAAAAAAAA',title:'2026-11-15 09:00｜エド vs 合成相手A｜勝ち｜#01',publishedAt:'2026-11-15T00:00:00Z',thumbnail:''},
+ {id:'BBBBBBBBBBB',title:'2026-11-14 09:00｜エド vs 合成相手B｜負け｜#02',publishedAt:'2026-11-14T00:00:00Z',thumbnail:''}];
 const tick=()=>new Promise(resolve=>setTimeout(resolve,10));
 test('Owner video button alternates pause and play using actual player state',async()=>{
  const t=setup();try{
@@ -96,7 +97,7 @@ test('Owner old seek checks cannot pause a switched video or an errored player',
 test('Studio support is disabled before selection, updates safely, and preserves playback and memo',async()=>{
  const t=setup();try{
   const saved=JSON.parse(t.w.localStorage.getItem(cache.CACHE_KEY));
-  saved.items[0].title='2026-11-16 21:26｜Sample Match｜#01';
+  saved.items[0].title='2026-11-16 21:26｜エド vs Sample｜勝ち｜#01';
   saved.items[1].title='<img src=x onerror=alert(1)> Sample';
   t.w.localStorage.setItem(cache.CACHE_KEY,JSON.stringify(saved));
   assert.equal(t.d.getElementById('youtubeStudioOpen').disabled,true);
@@ -115,7 +116,8 @@ test('Studio support is disabled before selection, updates safely, and preserves
   assert.equal(player.state,1);assert.equal(player.time,42);
   assert.equal(t.d.getElementById('youtubeNote').value,'keep this memo');
   assert.equal(t.w.localStorage.getItem(cache.CACHE_KEY),cacheBefore);
-  t.d.querySelectorAll('.youtube-card')[1].click();await tick();
+  // A title outside the format stays reachable under その他 → 未分類.
+  t.click('youtubeCharacter-other');t.d.querySelector('.youtube-card').click();await tick();
   assert.equal(t.d.getElementById('youtubeStudioFullTitle').value,saved.items[1].title);
   assert.equal(t.d.getElementById('youtubeStudioKeyword').value,saved.items[1].title);
   assert.equal(t.d.querySelector('#youtubeStudioDialog img'),null);
@@ -171,7 +173,7 @@ test('embed error exposes direct MP4 picker and preserves owner state on return'
   assert.equal(t.errors.length,0);
  }finally{t.close();}
 });
-function setup({saved=true,hash='',savedAt=Date.now()-1000,controlSeekTimers=false}={}){
+function setup({saved=true,hash='',savedAt=Date.now()-1000,controlSeekTimers=false,list=videos,partial=false,definitions}={}){
  const errors=[];const console=new VirtualConsole();console.on('jsdomError',e=>errors.push(e));
  const dom=new JSDOM(html,{url:'https://viewer.example/'+hash,runScripts:'dangerously',virtualConsole:console,
   beforeParse(w){w.scrollTo=()=>{};w.Element.prototype.scrollIntoView=()=>{};
@@ -186,8 +188,9 @@ function setup({saved=true,hash='',savedAt=Date.now()-1000,controlSeekTimers=fal
   w.setTimeout=(fn,delay,...args)=>delay===1000
    ?seekChecks.push(()=>fn(...args)):schedule(fn,delay,...args);
  }
- w.__dependencies={'youtube-library-core.mjs':library,'youtube-seek-core.mjs':seek,'youtube-library-cache.mjs':cache,'youtube-studio-support.mjs':studio,'youtube-player-controls.mjs':controls,'youtube-notes-core.mjs':notesCore};
- if(saved)cache.writeCache(w.localStorage,videos,false,savedAt);
+ // Character definitions are swapped only through this test-side injection.
+ w.__dependencies={'youtube-library-core.mjs':definitions?{...library,CHARACTER_DEFINITIONS:definitions}:library,'youtube-seek-core.mjs':seek,'youtube-library-cache.mjs':cache,'youtube-studio-support.mjs':studio,'youtube-player-controls.mjs':controls,'youtube-notes-core.mjs':notesCore};
+ if(saved)cache.writeCache(w.localStorage,list,partial,savedAt);
  w.google={accounts:{oauth2:{initTokenClient:({callback})=>({requestAccessToken:()=>{
   calls.oauth++;callback({access_token:'SYNTHETIC_ONLY'});
  }}),hasGrantedAllScopes:()=>true,revoke:(_token,cb)=>cb({successful:true})}}};
@@ -205,8 +208,8 @@ function setup({saved=true,hash='',savedAt=Date.now()-1000,controlSeekTimers=fal
  }};
  w.fetch=async url=>{calls.api++;const resource=new URL(url).pathname.split('/').at(-1);
   const data=resource==='channels'?{items:[{contentDetails:{relatedPlaylists:{uploads:'UUtest'}}}]}:
-   resource==='playlistItems'?{items:videos.map(v=>({contentDetails:{videoId:v.id}}))}:
-    {items:videos.map(v=>({id:v.id,status:{privacyStatus:'unlisted'},snippet:{title:v.title,publishedAt:v.publishedAt}}))};
+   resource==='playlistItems'?{items:list.map(v=>({contentDetails:{videoId:v.id}}))}:
+    {items:list.map(v=>({id:v.id,status:{privacyStatus:'unlisted'},snippet:{title:v.title,publishedAt:v.publishedAt}}))};
   return new Response(JSON.stringify(data),{status:200});
  };
  Object.defineProperty(w.navigator,'clipboard',{configurable:true,value:{writeText:async text=>calls.copies.push(text)}});
@@ -694,7 +697,7 @@ test('bulk copy never mixes notes of another video after switching',async()=>{
   assert.equal(copyAllStatusText(t),'');
   t.click('youtubeNotesCopyAll');await tick();
   const copied=t.calls.copies.at(-1);
-  assert.match(copied,/動画名: 合成テスト：起き攻め/);
+  assert.ok(copied.includes('動画名: '+videos[1].title+'\n'));
   assert.match(copied,/動画URL: https:\/\/www\.youtube\.com\/watch\?v=BBBBBBBBBBB\n/);
   assert.match(copied,/メモ件数: 1件/);
   assert.ok(!/既存メモ/.test(copied)&&!copied.includes(videos[0].id));
@@ -716,5 +719,220 @@ test('bulk copy indents multi-line bodies and falls back to the manual field whe
   assert.equal(t.d.getElementById('youtubeHandoffFallback').open,true);
   assert.match(copyAllStatusText(t),/自動コピーできませんでした|自動コピーが制限/);
   assert.equal(t.errors.length,0);
+ }finally{t.close();}
+});
+
+// Issue #39: character tabs in the owner library. Synthetic titles and IDs only.
+const match=(n,card)=>({id:'TAB'+String(n).padStart(8,'0'),title:'2026-11-20 21:05｜'+card+'｜勝ち｜#01',
+ publishedAt:'2026-11-'+String(20-n).padStart(2,'0')+'T00:00:00Z',thumbnail:''});
+const roster=[match(1,'エド vs エドモンド本田'),match(2,'エドモンド本田 vs エド'),match(3,'本田 vs エド'),
+ match(4,'合成キャラ vs エド'),{...match(5,''),title:'合成の定型外タイトル'},
+ match(6,'エド vs 合成キャラ'),{...match(7,'エド vs 合成キャラ'),title:match(6,'エド vs 合成キャラ').title}];
+const titlesOf=(...numbers)=>numbers.map(n=>roster[n-1].title);
+const cardTitles=t=>[...t.d.querySelectorAll('#youtubeList .youtube-card strong')].map(n=>n.textContent);
+const tabs=t=>[...t.d.querySelectorAll('#youtubeCharacterTabs [role=tab]')];
+const tab=(t,id)=>t.d.getElementById('youtubeCharacter-'+id);
+const selectedTab=t=>tabs(t).filter(b=>b.getAttribute('aria-selected')==='true').map(b=>b.textContent);
+const listText=t=>t.d.getElementById('youtubeList').textContent;
+const headings=t=>[...t.d.querySelectorAll('#youtubeList h3')].map(n=>n.textContent);
+const countText=t=>t.d.getElementById('youtubeCount').textContent;
+function search(t,value){const q=t.d.getElementById('youtubeQuery');q.value=value;q.dispatchEvent(new t.w.Event('input',{bubbles:true}));}
+function connect(t){
+ t.d.getElementById('youtubeClientId').value='12345-test.apps.googleusercontent.com';
+ t.d.getElementById('youtubeConsent').checked=true;
+ t.click('youtubeConnect');
+}
+
+test('エド is selected first; each tab lists its own character and その他 keeps both groups reachable',async()=>{
+ const t=setup({list:roster});try{
+  const before=tabs(t);
+  assert.deepEqual(before.map(b=>b.textContent),['エド','本田','その他']);
+  t.click('youtubeOpen');
+  assert.deepEqual(selectedTab(t),['エド']);
+  assert.deepEqual(cardTitles(t),titlesOf(1,6,7));
+  assert.equal(countText(t),'前回保存 7件（エド：3件・絞り込み：3件）');
+  t.click('youtubeCharacter-honda');
+  assert.deepEqual(cardTitles(t),titlesOf(2,3));assert.deepEqual(headings(t),[]);
+  t.click('youtubeCharacter-other');
+  assert.deepEqual(headings(t),['ほかの使用キャラ','未分類']);
+  assert.deepEqual(cardTitles(t),titlesOf(4,5));
+  for(const index of [0,1]){
+   t.d.querySelectorAll('.youtube-card')[index].click();await tick();
+   assert.equal(t.d.getElementById('youtubeCurrentTitle').textContent,roster[3+index].title);
+  }
+  assert.ok(tabs(t).every((b,i)=>b===before[i]),'tabs are not recreated by renders');
+  assert.equal(t.d.getElementById('youtubeCharacterNotice').hidden,true);
+  assert.equal(t.errors.length,0);
+ }finally{t.close();}
+});
+
+test('AND search applies to the selected tab, survives tab switches and reload of the list, and no-match differs from empty tab',async()=>{
+ const t=setup({list:roster});try{
+  t.click('youtubeOpen');
+  search(t,'合成キャラ エド');
+  assert.deepEqual(cardTitles(t),titlesOf(6,7));
+  assert.equal(countText(t),'前回保存 7件（エド：3件・絞り込み：2件）');
+  t.click('youtubeCharacter-honda');
+  assert.equal(t.d.getElementById('youtubeQuery').value,'合成キャラ エド');
+  assert.deepEqual(cardTitles(t),[]);assert.equal(listText(t),'検索条件に一致する動画はありません。');
+  t.click('youtubeCharacter-other');
+  assert.deepEqual(headings(t),['ほかの使用キャラ']);assert.deepEqual(cardTitles(t),titlesOf(4));
+  search(t,'定型外');
+  assert.deepEqual(headings(t),['未分類']);assert.deepEqual(cardTitles(t),titlesOf(5));
+  t.click('youtubeLibraryTab');t.click('youtubeMemoTab');
+  connect(t);await tick();
+  assert.equal(t.d.getElementById('youtubeQuery').value,'定型外');
+  assert.deepEqual(selectedTab(t),['その他']);assert.deepEqual(cardTitles(t),titlesOf(5));
+  t.click('youtubeClear');
+  assert.equal(t.d.getElementById('youtubeQuery').value,'');assert.deepEqual(selectedTab(t),['エド']);
+  assert.equal(countText(t),'限定公開動画の一覧は未取得です。');assert.equal(listText(t),'');
+  assert.equal(t.d.getElementById('youtubeLibraryEmpty').hidden,false);
+  assert.equal(t.errors.length,0);
+ }finally{t.close();}
+});
+
+test('an empty character tab is worded by how complete the displayed list is',async()=>{
+ const onlyEd=[roster[0]],none='本田の動画はまだありません',shown='表示中の一覧に本田の動画はありません';
+ const honda=t=>{t.click('youtubeCharacter-honda');return listText(t);};
+ const fresh=setup({saved:false,list:onlyEd});try{
+  fresh.click('youtubeOpen');
+  assert.equal(honda(fresh),'','not fetched: only the existing connection guide');
+  assert.equal(fresh.d.getElementById('youtubeLibraryEmpty').hidden,false);
+  connect(fresh);await tick();
+  assert.equal(listText(fresh),none);
+  search(fresh,'何か');assert.equal(listText(fresh),none,'an empty tab is not a search miss');
+  // A failed refresh keeps the list but it is no longer the latest one.
+  fresh.w.fetch=async()=>new Response('{}',{status:500});
+  fresh.click('youtubeRefresh');await tick();
+  assert.equal(listText(fresh),shown);
+ }finally{fresh.close();}
+ for(const options of [{list:onlyEd},{list:onlyEd,partial:true}]){
+  const cached=setup(options);try{
+   cached.click('youtubeOpen');assert.equal(honda(cached),shown);
+   assert.match(cached.d.getElementById('youtubeCacheNotice').textContent,/最終同期/);
+  }finally{cached.close();}
+ }
+ const partial=setup({saved:false,list:onlyEd});try{
+  const inner=partial.w.fetch;let page=0;
+  partial.w.fetch=async url=>new URL(url).pathname.endsWith('/playlistItems')
+   ?new Response(JSON.stringify({items:page?[]:[{contentDetails:{videoId:onlyEd[0].id}}],nextPageToken:'P'+(++page)}),{status:200}):inner(url);
+  partial.click('youtubeOpen');connect(partial);for(let i=0;i<5;i++)await tick();
+  assert.equal(honda(partial),shown);assert.match(countText(partial),/上限到達：一部のみ/);
+ }finally{partial.close();}
+ const empty=setup({saved:false,list:[]});try{
+  empty.click('youtubeOpen');connect(empty);await tick();
+  assert.equal(listText(empty),'エドの動画はまだありません');
+  assert.equal(empty.d.getElementById('youtubeLibraryEmpty').hidden,true);
+  assert.equal(countText(empty),'限定公開 0件（エド：0件・絞り込み：0件）');
+  assert.equal(empty.errors.length,0);
+ }finally{empty.close();}
+});
+
+test('tabs and search keep the player, time, play state, memo input and share target without any request',async()=>{
+ const t=setup({list:roster});try{
+  t.click('youtubeOpen');connect(t);await tick();
+  // Same title, different IDs: each card opens its own video.
+  const opened=[];
+  for(const index of [1,2]){
+   t.d.querySelectorAll('.youtube-card')[index].click();await tick();
+   t.click('youtubeShare');await tick();
+   opened.push(new URL(t.d.getElementById('youtubeShareLink').value).searchParams.get('v'));
+  }
+  assert.deepEqual(opened,[roster[5].id,roster[6].id]);
+  const player=t.calls.players[0],iframeHost=t.d.getElementById('youtubePlayer').firstChild;
+  let cued=0;player.cueVideoById=()=>{cued++;};
+  player.state=1;player.time=57.25;
+  t.d.getElementById('youtubeNote').value='未保存のメモ入力';
+  const before={api:t.calls.api,oauth:t.calls.oauth,requests:player.requests.length,pause:player.pauseCalls,play:player.playCalls,
+   status:t.d.getElementById('youtubeNotesStatus').textContent,storage:JSON.stringify(t.w.localStorage)};
+  for(const id of ['honda','other','ed','honda'])t.click('youtubeCharacter-'+id);
+  search(t,'存在しない語');t.click('youtubeCharacter-ed');
+  assert.equal(t.d.querySelectorAll('.youtube-card').length,0);
+  t.click('youtubeShare');await tick();
+  assert.equal(new URL(t.d.getElementById('youtubeShareLink').value).searchParams.get('v'),roster[6].id);
+  search(t,'');
+  assert.deepEqual([...t.d.querySelectorAll('.youtube-card')].map(c=>c.getAttribute('aria-pressed')),['false','false','true']);
+  assert.equal(t.calls.players.length,1);assert.equal(t.d.getElementById('youtubePlayer').firstChild,iframeHost);
+  assert.equal(cued,0);assert.equal(player.time,57.25);assert.equal(player.state,1);
+  assert.equal(t.d.getElementById('youtubeNote').value,'未保存のメモ入力');
+  assert.equal(t.d.getElementById('youtubeCurrentTitle').textContent,roster[6].title);
+  assert.deepEqual({api:t.calls.api,oauth:t.calls.oauth,requests:player.requests.length,pause:player.pauseCalls,play:player.playCalls,
+   status:t.d.getElementById('youtubeNotesStatus').textContent,storage:JSON.stringify(t.w.localStorage)},before);
+  assert.equal(t.errors.length,0);
+ }finally{t.close();}
+});
+
+test('tab switches keep added but unsaved notes and never write them',async()=>{
+ const t=setup();try{
+  const yt=notesYouTube(t);
+  await connectAndSelect(t);
+  t.calls.players[0].time=42.5;t.d.getElementById('youtubeNote').value='未保存の追加';t.click('youtubeNoteAdd');
+  const requests=yt.log.length;
+  for(const id of ['honda','other','ed'])t.click('youtubeCharacter-'+id);
+  search(t,'存在しない語');search(t,'');
+  assert.deepEqual(noteTexts(t),['既存メモA','既存メモB','未保存の追加']);
+  assert.match(t.d.getElementById('youtubeNotesStatus').textContent,/未保存の変更が1件/);
+  assert.equal(yt.log.length,requests);assert.equal(yt.puts.length,0);
+  assert.equal(t.errors.length,0);
+ }finally{t.close();}
+});
+
+test('character tabs have their own tablist semantics and move with arrows, Home and End',()=>{
+ const t=setup({list:roster});try{
+  t.click('youtubeOpen');
+  const list=t.d.getElementById('youtubeList'),row=t.d.getElementById('youtubeCharacterTabs');
+  assert.equal(row.getAttribute('role'),'tablist');assert.equal(row.getAttribute('aria-label'),'使用キャラ');
+  assert.equal(list.getAttribute('role'),'tabpanel');
+  const press=(key,extra={})=>{const e=new t.w.KeyboardEvent('keydown',{key,bubbles:true,cancelable:true,...extra});t.d.activeElement.dispatchEvent(e);return e.defaultPrevented;};
+  const expect=id=>{
+   assert.equal(t.d.activeElement,tab(t,id));
+   assert.equal(list.getAttribute('aria-labelledby'),tab(t,id).id);
+   for(const button of tabs(t)){
+    assert.equal(button.getAttribute('aria-controls'),'youtubeList');
+    assert.equal(button.getAttribute('aria-selected'),String(button===tab(t,id)));
+    assert.equal(button.tabIndex,button===tab(t,id)?0:-1);
+   }
+  };
+  tab(t,'ed').focus();expect('ed');
+  for(const [key,id] of [['ArrowRight','honda'],['ArrowRight','other'],['ArrowRight','ed'],['ArrowLeft','other'],['Home','ed'],['End','other'],['ArrowLeft','honda']]){
+   assert.equal(press(key),true,key);expect(id);
+  }
+  assert.deepEqual(cardTitles(t),titlesOf(2,3));
+  assert.equal(press('ArrowLeft',{altKey:true}),false);assert.equal(press('ArrowDown'),false);expect('honda');
+  // The mobile メモ／動画一覧 tabs are a separate set.
+  assert.equal(t.d.querySelector('.ytr-content').dataset.mobilePane,'library');
+  t.click('youtubeMemoTab');expect('honda');
+  assert.equal(t.errors.length,0);
+ }finally{t.close();}
+});
+
+test('one injected definition adds a tab and takes over its titles, with many characters in order',()=>{
+ const extra=Array.from({length:12},(_,i)=>({id:'synthetic-'+i,label:'追加キャラ'+i,aliases:['追加キャラ'+i],order:100+i}));
+ const added={id:'synthetic',label:'合成キャラ',aliases:['合成キャラ'],order:30};
+ const t=setup({list:roster,definitions:[...library.CHARACTER_DEFINITIONS,added,...extra]});try{
+  t.click('youtubeOpen');
+  assert.equal(tabs(t).length,16);
+  assert.deepEqual(tabs(t).slice(0,3).map(b=>b.textContent),['エド','本田','合成キャラ']);
+  assert.equal(tabs(t).at(-1).textContent,'その他');
+  t.click('youtubeCharacter-synthetic');assert.deepEqual(cardTitles(t),titlesOf(4));
+  t.click('youtubeCharacter-other');assert.deepEqual(headings(t),['未分類']);assert.deepEqual(cardTitles(t),titlesOf(5));
+  assert.equal(t.errors.length,0);
+ }finally{t.close();}
+});
+
+test('invalid definitions fall back to the whole list with search and selection intact',async()=>{
+ const t=setup({list:roster,definitions:[...library.CHARACTER_DEFINITIONS,{id:'dup',label:'重複',aliases:['エド'],order:30}]});try{
+  t.click('youtubeOpen');
+  assert.equal(t.d.getElementById('youtubeCharacterTabs').hidden,true);assert.equal(tabs(t).length,0);
+  assert.equal(t.d.getElementById('youtubeCharacterNotice').hidden,false);
+  assert.match(t.d.getElementById('youtubeCharacterNotice').textContent,/分類を利用できない/);
+  assert.equal(t.d.getElementById('youtubeList').getAttribute('role'),null);
+  assert.deepEqual(cardTitles(t),titlesOf(1,2,3,4,5,6,7));
+  assert.equal(countText(t),'前回保存 7件（絞り込み：7件）');
+  search(t,'本田');assert.deepEqual(cardTitles(t),titlesOf(1,2,3));
+  search(t,'存在しない語');assert.equal(listText(t),'検索条件に一致する動画はありません。');
+  search(t,'定型外');t.d.querySelector('.youtube-card').click();await tick();
+  assert.equal(t.d.getElementById('youtubeCurrentTitle').textContent,roster[4].title);
+  assert.equal(t.calls.players.length,1);assert.equal(t.errors.length,0);
  }finally{t.close();}
 });
