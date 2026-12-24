@@ -782,6 +782,8 @@ test('AND search applies to the selected tab, survives tab switches and reload o
   assert.deepEqual(headings(t),['未分類']);assert.deepEqual(cardTitles(t),titlesOf(5));
   t.click('youtubeLibraryTab');t.click('youtubeMemoTab');
   connect(t);await tick();
+  // The list must really have been fetched again, not just left from the cache.
+  assert.equal(t.calls.api,3);assert.ok(countText(t).startsWith('限定公開 '),countText(t));
   assert.equal(t.d.getElementById('youtubeQuery').value,'定型外');
   assert.deepEqual(selectedTab(t),['その他']);assert.deepEqual(cardTitles(t),titlesOf(5));
   t.click('youtubeClear');
@@ -849,8 +851,11 @@ test('tabs and search keep the player, time, play state, memo input and share ta
   for(const id of ['honda','other','ed','honda'])t.click('youtubeCharacter-'+id);
   search(t,'存在しない語');t.click('youtubeCharacter-ed');
   assert.equal(t.d.querySelectorAll('.youtube-card').length,0);
+  // Empty the field first so a link left from an earlier share cannot pass.
+  t.d.getElementById('youtubeShareLink').value='';
   t.click('youtubeShare');await tick();
-  assert.equal(new URL(t.d.getElementById('youtubeShareLink').value).searchParams.get('v'),roster[6].id);
+  const filtered=new URL(t.d.getElementById('youtubeShareLink').value).searchParams;
+  assert.equal(filtered.get('v'),roster[6].id);assert.equal(filtered.get('t'),'57');
   search(t,'');
   assert.deepEqual([...t.d.querySelectorAll('.youtube-card')].map(c=>c.getAttribute('aria-pressed')),['false','false','true']);
   assert.equal(t.calls.players.length,1);assert.equal(t.d.getElementById('youtubePlayer').firstChild,iframeHost);
