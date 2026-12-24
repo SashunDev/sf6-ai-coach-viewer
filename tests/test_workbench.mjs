@@ -9,6 +9,7 @@ import * as cache from '../youtube-library-cache.mjs';
 import * as studio from '../youtube-studio-support.mjs';
 import * as controls from '../youtube-player-controls.mjs';
 import * as notesCore from '../youtube-notes-core.mjs';
+import {FIXED_CHARACTER_DEFINITIONS as fixedDefinitions} from './youtube_character_fixtures.mjs';
 
 const html=readFileSync(new URL('../index.html',import.meta.url),'utf8');
 const module=readFileSync(new URL('../youtube-review.mjs',import.meta.url),'utf8')
@@ -173,7 +174,7 @@ test('embed error exposes direct MP4 picker and preserves owner state on return'
   assert.equal(t.errors.length,0);
  }finally{t.close();}
 });
-function setup({saved=true,hash='',savedAt=Date.now()-1000,controlSeekTimers=false,list=videos,partial=false,definitions}={}){
+function setup({saved=true,hash='',savedAt=Date.now()-1000,controlSeekTimers=false,list=videos,partial=false,definitions=fixedDefinitions}={}){
  const errors=[];const console=new VirtualConsole();console.on('jsdomError',e=>errors.push(e));
  const dom=new JSDOM(html,{url:'https://viewer.example/'+hash,runScripts:'dangerously',virtualConsole:console,
   beforeParse(w){w.scrollTo=()=>{};w.Element.prototype.scrollIntoView=()=>{};
@@ -188,7 +189,7 @@ function setup({saved=true,hash='',savedAt=Date.now()-1000,controlSeekTimers=fal
   w.setTimeout=(fn,delay,...args)=>delay===1000
    ?seekChecks.push(()=>fn(...args)):schedule(fn,delay,...args);
  }
- // Character definitions are swapped only through this test-side injection.
+ // UI tests use fixed definitions through this test-side injection; definitions:null runs production ones.
  w.__dependencies={'youtube-library-core.mjs':definitions?{...library,CHARACTER_DEFINITIONS:definitions}:library,'youtube-seek-core.mjs':seek,'youtube-library-cache.mjs':cache,'youtube-studio-support.mjs':studio,'youtube-player-controls.mjs':controls,'youtube-notes-core.mjs':notesCore};
  if(saved)cache.writeCache(w.localStorage,list,partial,savedAt);
  w.google={accounts:{oauth2:{initTokenClient:({callback})=>({requestAccessToken:()=>{
@@ -906,12 +907,23 @@ test('character tabs have their own tablist semantics and move with arrows, Home
  }finally{t.close();}
 });
 
+test('production definitions start at エド and list エド and 本田 titles in their tabs',()=>{
+ const t=setup({list:roster,definitions:null});try{
+  t.click('youtubeOpen');
+  assert.deepEqual(selectedTab(t),['エド']);assert.deepEqual(cardTitles(t),titlesOf(1,6,7));
+  t.click('youtubeCharacter-honda');assert.deepEqual(cardTitles(t),titlesOf(2,3));
+  assert.equal(t.d.getElementById('youtubeCharacterNotice').hidden,true);
+  assert.equal(t.errors.length,0);
+ }finally{t.close();}
+});
+
 test('one injected definition adds a tab and takes over its titles, with many characters in order',()=>{
  const extra=Array.from({length:12},(_,i)=>({id:'synthetic-'+i,label:'追加キャラ'+i,aliases:['追加キャラ'+i],order:100+i}));
  const added={id:'synthetic',label:'合成キャラ',aliases:['合成キャラ'],order:30};
- const t=setup({list:roster,definitions:[...library.CHARACTER_DEFINITIONS,added,...extra]});try{
+ const definitions=[...fixedDefinitions,added,...extra];
+ const t=setup({list:roster,definitions});try{
   t.click('youtubeOpen');
-  assert.equal(tabs(t).length,16);
+  assert.equal(tabs(t).length,definitions.length+1);
   assert.deepEqual(tabs(t).slice(0,3).map(b=>b.textContent),['エド','本田','合成キャラ']);
   assert.equal(tabs(t).at(-1).textContent,'その他');
   t.click('youtubeCharacter-synthetic');assert.deepEqual(cardTitles(t),titlesOf(4));
@@ -921,7 +933,7 @@ test('one injected definition adds a tab and takes over its titles, with many ch
 });
 
 test('invalid definitions fall back to the whole list with search and selection intact',async()=>{
- const t=setup({list:roster,definitions:[...library.CHARACTER_DEFINITIONS,{id:'dup',label:'重複',aliases:['エド'],order:30}]});try{
+ const t=setup({list:roster,definitions:[...fixedDefinitions,{id:'dup',label:'重複',aliases:['エド'],order:30}]});try{
   t.click('youtubeOpen');
   assert.equal(t.d.getElementById('youtubeCharacterTabs').hidden,true);assert.equal(tabs(t).length,0);
   assert.equal(t.d.getElementById('youtubeCharacterNotice').hidden,false);

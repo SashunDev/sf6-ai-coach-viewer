@@ -5,6 +5,7 @@ function localRequest(url,method="GET"){return new Promise((resolve,reject)=>{co
 import {mkdtempSync,readFileSync,writeFileSync,rmSync,mkdirSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {FIXED_CHARACTER_DEFINITIONS} from "./youtube_character_fixtures.mjs";
 const evidence=process.env.SF6_QA_DIR||join(process.cwd(),"docs/qa/pr23");mkdirSync(evidence,{recursive:true});
 const dir=mkdtempSync(join(tmpdir(),"sf6-b0-browser-"));const procs=[];
 function launch(program,args,opts={}){const p=spawn(program,args,{...opts,stdio:["ignore","ignore","pipe"]});
@@ -332,18 +333,20 @@ async function main(){
    await screenshot(width+"x"+height+"-guest-controls");
  }
  if(external.length)throw Error("Guest opened external resources without user action: "+JSON.stringify(external));
- // Issue #39: many synthetic characters. Only this temporary served copy gets the
- // extra definitions; production definitions and settings are untouched.
+ // Issue #39: many synthetic characters. Only this temporary served copy gets fixed
+ // plus synthetic definitions; production definitions and settings are untouched.
  const core=readFileSync(join(dir,"youtube-library-core.mjs"),"utf8");
- const marker="export const CHARACTER_DEFINITIONS=Object.freeze([";
- if(!core.includes(marker))throw Error("Character definition marker changed");
- const extra=Array.from({length:18},(_,i)=>JSON.stringify({id:"synthetic-"+i,label:"追加キャラ"+i,aliases:["追加キャラ"+i],order:100+i})).join(",");
- writeFileSync(join(dir,"youtube-library-core.mjs"),core.replace(marker,marker+extra+","));
+ const block=/export const CHARACTER_DEFINITIONS=Object\.freeze\(\[[\s\S]*?\r?\n\]\);/;
+ if(!block.test(core))throw Error("Character definition block changed");
+ const definitions=[...FIXED_CHARACTER_DEFINITIONS,...Array.from({length:18},(_,i)=>({id:"synthetic-"+i,label:"追加キャラ"+i,aliases:["追加キャラ"+i],order:100+i}))];
+ writeFileSync(join(dir,"youtube-library-core.mjs"),core.replace(block,()=>"export const CHARACTER_DEFINITIONS=Object.freeze("+JSON.stringify(definitions)+");"));
  const manyItems=[...cachedMetadata.items,
   {id:"DDDDDDDDDDD",title:"2026-11-13 11:00｜追加キャラ17 vs エド｜勝ち｜#03",publishedAt:"2026-11-13T02:00:00Z",thumbnail:""},
   {id:"EEEEEEEEEEE",title:"Mock title outside the format",publishedAt:"2026-11-12T02:00:00Z",thumbnail:""}];
+ // The rewritten module keeps its URL: without this Chrome may reuse its heuristically fresh copy.
+ await send("Network.setCacheDisabled",{cacheDisabled:true});
  await send("Page.navigate",{url:"http://127.0.0.1:18777/index.html?many-characters"});
- await until(async()=>await ev('location.search==="?many-characters"&&document.readyState==="complete"&&document.querySelectorAll("#youtubeCharacterTabs [role=tab]").length===21'));
+ await until(async()=>await ev('location.search==="?many-characters"&&document.readyState==="complete"&&document.querySelectorAll("#youtubeCharacterTabs [role=tab]").length==='+(definitions.length+1)));
  await mockGoogle();
  await ev('window.localStorage.setItem("sf6-coach-owner-unlisted-list-v1",'+JSON.stringify(JSON.stringify({...cachedMetadata,items:manyItems,savedAt:Date.now()}))+');document.documentElement.style.scrollBehavior="auto";document.querySelector("#youtubeOpen").click();true');
  await until(async()=>await ev('document.querySelectorAll("#youtubeList .youtube-card").length===2'));
