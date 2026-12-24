@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {SCOPE,MAX_PAGES_PER_CHANNEL,isVideoId,isClientId,safeThumbnail,
   unlistedFromUploads,gatherOwnUnlisted,mockCollection,filterVideosByTitle} from "../youtube-library-core.mjs";
+import {CHARACTER_DEFINITIONS,DEFAULT_CHARACTER_ID,buildCharacterDictionary,parseSelfCharacter,classifyVideos} from "../youtube-library-core.mjs";
+import {FIXED_CHARACTER_DEFINITIONS as fixed} from "./youtube_character_fixtures.mjs";
 
 test("only youtube.readonly and valid web OAuth client IDs",()=>{
  assert.equal(SCOPE,"https://www.googleapis.com/auth/youtube.readonly");
@@ -98,4 +100,85 @@ test("ASCII space-separated title keywords use case-insensitive, order-independe
  assert.deepEqual(ids("エド キャミィ"),[]);
  assert.deepEqual(ids("Ed\tCammy"),[]); // only ASCII spaces divide keywords
  assert.deepEqual(videos.map(v=>v.title),["2026-11-21 Ed vs Cammy","エド vs 豪鬼","Cammy vs Alex"]);
+});
+
+// Issue #39: character tabs. All titles below are synthetic.
+const titled=(card,extra={})=>({id:card,title:"2026-11-20 21:05｜"+card+"｜勝ち｜#01",...extra});
+const grouped=(videos,dictionary=buildCharacterDictionary(fixed))=>{
+ const result=classifyVideos(videos,dictionary),ids=list=>list.map(v=>v.id);
+ return {...Object.fromEntries([...result.characters].map(([id,list])=>[id,ids(list)])),other:ids(result.other),unknown:ids(result.unknown)};
+};
+test("classifies by the name left of vs, including mirrors and both honda aliases",()=>{
+ const videos=["エド vs エドモンド本田","エドモンド本田 vs エド","本田 vs エド","エド vs エド","本田 vs エドモンド本田","合成キャラ vs エド","合成キャラ vs 本田","エドモンド vs 本田","エド本田 vs エド","エドワード vs エド"].map(card=>titled(card));
+ const before=JSON.stringify(videos);
+ assert.deepEqual(grouped(videos),{
+  ed:["エド vs エドモンド本田","エド vs エド"],
+  honda:["エドモンド本田 vs エド","本田 vs エド","本田 vs エドモンド本田"],
+  other:["合成キャラ vs エド","合成キャラ vs 本田","エドモンド vs 本田","エド本田 vs エド","エドワード vs エド"],
+  unknown:[]});
+ assert.equal(JSON.stringify(videos),before,"input is not rewritten or reordered");
+ assert.equal(classifyVideos(videos,buildCharacterDictionary(fixed)).characters.get("ed")[0],videos[0],"same video objects");
+});
+test("title format is checked strictly and undecidable titles are never guessed",()=>{
+ assert.equal(parseSelfCharacter("2026-11-20 21:05｜エド vs 合成キャラ｜負け｜#100"),"エド");
+ assert.equal(parseSelfCharacter("2028-02-29 00:00｜ エド\u3000vs\u3000C. 合成 ｜結果｜#1"),"エド");
+ assert.equal(parseSelfCharacter("2026-11-20 21:05｜合成\u3000\u3000 Fighter vs エド｜勝ち｜#01"),"合成 fighter");
+ assert.equal(parseSelfCharacter("2026-11-20 21:05｜カ\u3099 vs エド｜勝ち｜#01"),"ガ","NFC");
+ for(const title of [
+  "","モック：エドの対空確認",undefined,
+  "2026-11-20 21:05｜エド vs 本田｜勝ち",
+  "2026-11-20 21:05｜エド vs 本田｜勝ち｜#01｜追記",
+  "2026-11-20 21:05|エド vs 本田|勝ち|#01",
+  "2026/11/20 21:05｜エド vs 本田｜勝ち｜#01",
+  "2026-02-29 21:05｜エド vs 本田｜勝ち｜#01",
+  "2026-13-01 21:05｜エド vs 本田｜勝ち｜#01",
+  "2026-11-20 24:00｜エド vs 本田｜勝ち｜#01",
+  "2026-11-20 21:60｜エド vs 本田｜勝ち｜#01",
+  "2026-11-20 9:05｜エド vs 本田｜勝ち｜#01",
+  "2026-11-20 21:05｜エド vs 本田｜ ｜#01",
+  "2026-11-20 21:05｜エド vs 本田｜勝ち｜01",
+  "2026-11-20 21:05｜エド vs 本田｜勝ち｜#",
+  "2026-11-20 21:05｜エド vs 本田｜勝ち｜#０１",
+  "2026-11-20 21:05｜エドvs本田｜勝ち｜#01",
+  "2026-11-20 21:05｜エド 対 本田｜勝ち｜#01",
+  "2026-11-20 21:05｜エド vs 本田 vs エド｜勝ち｜#01",
+  "2026-11-20 21:05｜ vs 本田｜勝ち｜#01",
+  "2026-11-20 21:05｜エド vs ｜勝ち｜#01",
+  "2026-11-20 21:05｜--- vs 本田｜勝ち｜#01",
+  "2026-11-20 21:05｜不明 vs 本田｜勝ち｜#01",
+  "2026-11-20 21:05｜未分類 vs 本田｜勝ち｜#01",
+  "2026-11-20 21:05｜エド vs 不明｜勝ち｜#01",
+ ])assert.equal(parseSelfCharacter(title),null,String(title));
+ assert.deepEqual(grouped([{id:"x",title:"定型外"}]).unknown,["x"]);
+});
+test("production definitions are frozen, keep エド / 本田, start at エド and end with その他",()=>{
+ assert.ok(Object.isFrozen(CHARACTER_DEFINITIONS)&&CHARACTER_DEFINITIONS.every(d=>Object.isFrozen(d)&&Object.isFrozen(d.aliases)));
+ assert.equal(DEFAULT_CHARACTER_ID,"ed");
+ for(const expected of fixed)assert.deepEqual(CHARACTER_DEFINITIONS.find(d=>d.id===expected.id),expected);
+ const dictionary=buildCharacterDictionary(),ids=dictionary.tabs.map(t=>t.id);
+ assert.equal(ids.length,CHARACTER_DEFINITIONS.length+1);
+ assert.ok(ids.indexOf("ed")<ids.indexOf("honda"));
+ assert.deepEqual(dictionary.tabs.at(-1),{id:"other",label:"その他"});
+ const videos=["エド vs エドモンド本田","エドモンド本田 vs エド","本田 vs エド","エド vs エド"].map(card=>titled(card));
+ const {characters}=classifyVideos(videos,dictionary);
+ assert.deepEqual(characters.get("ed"),[videos[0],videos[3]]);
+ assert.deepEqual(characters.get("honda"),[videos[1],videos[2]]);
+});
+test("adding one definition creates its tab and reclassifies matching titles",()=>{
+ const videos=[titled("テストキャラ vs エド"),titled("エド vs テストキャラ")];
+ assert.deepEqual(grouped(videos).other,["テストキャラ vs エド"]);
+ const dictionary=buildCharacterDictionary([...fixed,{id:"test-chara",label:"テストキャラ",aliases:["テストキャラ"],order:15}]);
+ assert.deepEqual(dictionary.tabs.map(t=>t.id),["ed","test-chara","honda","other"]);
+ assert.deepEqual(grouped(videos,dictionary),{ed:["エド vs テストキャラ"],"test-chara":["テストキャラ vs エド"],honda:[],other:[],unknown:[]});
+});
+test("ambiguous or incomplete definitions are rejected",()=>{
+ const added={id:"test",label:"テスト",aliases:["テスト"],order:30};
+ const withAdded=patch=>[...fixed,{...added,...patch}];
+ assert.doesNotThrow(()=>buildCharacterDictionary(withAdded({})));
+ for(const patch of [{id:"ed"},{id:"other"},{id:"Test"},{id:""},{id:undefined},{order:10},{order:1.5},{order:"30"},
+  {label:"エド"},{label:" "},{label:"その他"},{label:"未分類"},{aliases:[]},{aliases:"テスト"},{aliases:[" \u3000"]},
+  {aliases:["エド"]},{aliases:["　本田　"]},{aliases:["Abc","abc"]},{aliases:["不明"]}])
+  assert.throws(()=>buildCharacterDictionary(withAdded(patch)),/invalid character definitions/,JSON.stringify(patch));
+ assert.throws(()=>buildCharacterDictionary([]),/empty/);
+ assert.throws(()=>buildCharacterDictionary(fixed,"missing"),/default id/);
 });

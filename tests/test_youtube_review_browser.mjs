@@ -5,6 +5,7 @@ function localRequest(url,method="GET"){return new Promise((resolve,reject)=>{co
 import {mkdtempSync,readFileSync,writeFileSync,rmSync,mkdirSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {FIXED_CHARACTER_DEFINITIONS} from "./youtube_character_fixtures.mjs";
 const evidence=process.env.SF6_QA_DIR||join(process.cwd(),"docs/qa/pr23");mkdirSync(evidence,{recursive:true});
 const dir=mkdtempSync(join(tmpdir(),"sf6-b0-browser-"));const procs=[];
 function launch(program,args,opts={}){const p=spawn(program,args,{...opts,stdio:["ignore","ignore","pipe"]});
@@ -69,7 +70,7 @@ async function main(){
  await mockGoogle();
  // Delayed API time intentionally emulates the asynchronous official YouTube iframe.
  await ev('window.__ytPlayers=[];window.YT={PlayerState:{PLAYING:1,PAUSED:2},Player:class{constructor(host,config){this.host=host;this.events=config.events;this.time=5;this.state=2;this.requests=[];this.generation=0;window.__ytPlayers.push(this);host.textContent="SYNTHETIC YT PLAYER";setTimeout(()=>config.events.onReady({target:this}),5)}getPlayerState(){return this.state}getCurrentTime(){return this.time}getDuration(){return 120}playVideo(){this.state=1;this.events.onStateChange({target:this,data:1})}pauseVideo(){this.state=2;this.events.onStateChange({target:this,data:2})}cueVideoById(_id){this.generation++;this.time=5;this.state=2;this.events.onStateChange({target:this,data:2})}seekTo(v){this.requests.push(v);const gen=this.generation;setTimeout(()=>{if(gen===this.generation)this.time=v},120)}destroy(){this.generation++;this.host.remove()}}};true');
- await ev('window.__syntheticCalls=0;const originalFetch=window.fetch.bind(window);window.fetch=(url,opts)=>{const x=String(url);if(!x.startsWith("https://www.googleapis.com/youtube/v3/"))return originalFetch(url,opts);window.__syntheticCalls++;const u=new URL(x),op=u.pathname.split("/").pop();let d;if(op==="channels")d={items:[{contentDetails:{relatedPlaylists:{uploads:"UUdemo"}}}]};else if(op==="playlistItems")d={items:[{contentDetails:{videoId:"AAAAAAAAAAA"}},{contentDetails:{videoId:"BBBBBBBBBBB"}},{contentDetails:{videoId:"CCCCCCCCCCC"}}]};else if(op==="videos")d={items:[{id:"AAAAAAAAAAA",status:{privacyStatus:"unlisted"},snippet:{title:"Mock Ed Match",publishedAt:"2026-11-15T02:00:00Z"}},{id:"BBBBBBBBBBB",status:{privacyStatus:"unlisted"},snippet:{title:"Mock Alex Match",publishedAt:"2026-11-14T02:00:00Z"}},{id:"CCCCCCCCCCC",status:{privacyStatus:"private"},snippet:{title:"Private fixture"}}]};else throw Error("Unknown mock API "+op);return Promise.resolve(new Response(JSON.stringify(d),{status:200,headers:{"Content-Type":"application/json"}}))};true');
+ await ev('window.__syntheticCalls=0;const originalFetch=window.fetch.bind(window);window.fetch=(url,opts)=>{const x=String(url);if(!x.startsWith("https://www.googleapis.com/youtube/v3/"))return originalFetch(url,opts);window.__syntheticCalls++;const u=new URL(x),op=u.pathname.split("/").pop();let d;if(op==="channels")d={items:[{contentDetails:{relatedPlaylists:{uploads:"UUdemo"}}}]};else if(op==="playlistItems")d={items:[{contentDetails:{videoId:"AAAAAAAAAAA"}},{contentDetails:{videoId:"BBBBBBBBBBB"}},{contentDetails:{videoId:"CCCCCCCCCCC"}}]};else if(op==="videos")d={items:[{id:"AAAAAAAAAAA",status:{privacyStatus:"unlisted"},snippet:{title:"2026-11-15 11:00｜エド vs Mock Ed Match｜勝ち｜#01",publishedAt:"2026-11-15T02:00:00Z"}},{id:"BBBBBBBBBBB",status:{privacyStatus:"unlisted"},snippet:{title:"2026-11-14 11:00｜エド vs Mock Alex Match｜負け｜#02",publishedAt:"2026-11-14T02:00:00Z"}},{id:"CCCCCCCCCCC",status:{privacyStatus:"private"},snippet:{title:"Private fixture"}}]};else throw Error("Unknown mock API "+op);return Promise.resolve(new Response(JSON.stringify(d),{status:200,headers:{"Content-Type":"application/json"}}))};true');
  await ev('document.querySelector("#youtubeOpen").click()');
  await until(async()=>await ev('!document.querySelector("#youtubeReviewPanel").hidden'));
  if(await ev('document.querySelector("#youtubeKeepList").checked'))throw Error("Owner storage opt-in must start disabled");
@@ -108,6 +109,16 @@ async function main(){
  await until(async()=>await ev('document.querySelectorAll("#youtubeList .youtube-card").length===1'));
  await ev('document.querySelector("#youtubeList .youtube-card").click()');
  await until(async()=>await ev('document.querySelector("#youtubeNext").disabled===false'));
+ // Issue #39: character tabs only redraw the list; the official player and memo input stay.
+ await ev('document.querySelector("#youtubeLibraryTab").click();document.querySelector("#youtubeNote").value="tab-keeps-note";true');
+ const playerState='({players:window.__ytPlayers.length,time:window.__ytPlayers[0].getCurrentTime(),state:window.__ytPlayers[0].getPlayerState(),title:document.querySelector("#youtubeCurrentTitle").textContent,note:document.querySelector("#youtubeNote").value,query:document.querySelector("#youtubeQuery").value,calls:window.__syntheticCalls})';
+ const beforeTabs=JSON.stringify(await ev(playerState));
+ await ev('document.querySelector("#youtubeCharacter-honda").click();true');
+ if(!(await ev('document.querySelector("#youtubeList").textContent==="本田の動画はまだありません"')))throw Error("Empty character tab message missing");
+ await ev('document.querySelector("#youtubeCharacter-other").click();document.querySelector("#youtubeCharacter-ed").click();true');
+ if(!(await ev('document.querySelector("#youtubeList .youtube-card[aria-pressed=true]")!==null')))throw Error("Selection mark not restored after tab switch");
+ if(JSON.stringify(await ev(playerState))!==beforeTabs)throw Error("Character tab switch changed replay state");
+ await ev('document.querySelector("#youtubeNote").value="";true');
  if(await ev('document.querySelector("#youtubePause").textContent!=="再生"'))throw Error("Paused owner should show play");
  await ev('document.querySelector("#youtubePause").click()');
  if(await ev('window.__ytPlayers[0].getPlayerState()!==1||document.querySelector("#youtubePause").textContent!=="一時停止"'))
@@ -241,7 +252,7 @@ async function main(){
  if(!handoff.includes("URLの再生開始は秒単位"))throw Error("Coarse YouTube URL not labeled");
  if(!handoff.includes("直近のシーク要求"))throw Error("Seek request not distinguished from API time");
  await ev('document.querySelector("#youtubeQuery").value="";document.querySelector("#youtubeQuery").dispatchEvent(new Event("input",{bubbles:true}));document.querySelectorAll("#youtubeList .youtube-card")[1].click();true');
- await until(async()=>await ev('document.querySelector("#youtubeCurrentTitle").textContent==="Mock Alex Match"'));
+ await until(async()=>await ev('document.querySelector("#youtubeCurrentTitle").textContent==="2026-11-14 11:00｜エド vs Mock Alex Match｜負け｜#02"'));
  await ev('document.querySelector("#youtubeClear").click()');
  await until(async()=>await ev('document.querySelectorAll("#youtubeList .youtube-card").length===0 && document.querySelector("#youtubePlayer").childElementCount===0'));
  if(await ev('window.localStorage.getItem("sf6-coach-owner-unlisted-list-v1")!==null'))
@@ -322,6 +333,44 @@ async function main(){
    await screenshot(width+"x"+height+"-guest-controls");
  }
  if(external.length)throw Error("Guest opened external resources without user action: "+JSON.stringify(external));
+ // Issue #39: many synthetic characters. Only this temporary served copy gets fixed
+ // plus synthetic definitions; production definitions and settings are untouched.
+ const core=readFileSync(join(dir,"youtube-library-core.mjs"),"utf8");
+ const block=/export const CHARACTER_DEFINITIONS=Object\.freeze\(\[[\s\S]*?\r?\n\]\);/;
+ if(!block.test(core))throw Error("Character definition block changed");
+ const definitions=[...FIXED_CHARACTER_DEFINITIONS,...Array.from({length:18},(_,i)=>({id:"synthetic-"+i,label:"追加キャラ"+i,aliases:["追加キャラ"+i],order:100+i}))];
+ writeFileSync(join(dir,"youtube-library-core.mjs"),core.replace(block,()=>"export const CHARACTER_DEFINITIONS=Object.freeze("+JSON.stringify(definitions)+");"));
+ const manyItems=[...cachedMetadata.items,
+  {id:"DDDDDDDDDDD",title:"2026-11-13 11:00｜追加キャラ17 vs エド｜勝ち｜#03",publishedAt:"2026-11-13T02:00:00Z",thumbnail:""},
+  {id:"EEEEEEEEEEE",title:"Mock title outside the format",publishedAt:"2026-11-12T02:00:00Z",thumbnail:""}];
+ // The rewritten module keeps its URL: without this Chrome may reuse its heuristically fresh copy.
+ await send("Network.setCacheDisabled",{cacheDisabled:true});
+ await send("Page.navigate",{url:"http://127.0.0.1:18777/index.html?many-characters"});
+ await until(async()=>await ev('location.search==="?many-characters"&&document.readyState==="complete"&&document.querySelectorAll("#youtubeCharacterTabs [role=tab]").length==='+(definitions.length+1)));
+ await mockGoogle();
+ await ev('window.localStorage.setItem("sf6-coach-owner-unlisted-list-v1",'+JSON.stringify(JSON.stringify({...cachedMetadata,items:manyItems,savedAt:Date.now()}))+');document.documentElement.style.scrollBehavior="auto";document.querySelector("#youtubeOpen").click();true');
+ await until(async()=>await ev('document.querySelectorAll("#youtubeList .youtube-card").length===2'));
+ async function key(name,code){
+  await send("Input.dispatchKeyEvent",{type:"keyDown",key:name,code:name,windowsVirtualKeyCode:code});
+  await send("Input.dispatchKeyEvent",{type:"keyUp",key:name,code:name,windowsVirtualKeyCode:code});
+ }
+ const tabRow='(()=>{const row=document.querySelector("#youtubeCharacterTabs"),o=row.getBoundingClientRect(),a=document.activeElement.getBoundingClientRect(),all=[...row.querySelectorAll("[role=tab]")].map(x=>x.getBoundingClientRect()),q=document.querySelector("#youtubeQuery").getBoundingClientRect();return{width:innerWidth,scrollWidth:document.documentElement.scrollWidth,left:o.left,right:o.right,scrollable:row.scrollWidth>row.clientWidth,rows:new Set(all.map(r=>Math.round(r.top))).size,minW:Math.min(...all.map(r=>r.width)),minH:Math.min(...all.map(r=>r.height)),activeId:document.activeElement.id,activeLeft:a.left,activeRight:a.right,queryW:q.width,queryRight:q.right,pageY:scrollY,cards:document.querySelectorAll("#youtubeList .youtube-card").length}})()';
+ const manyTabs=[];
+ for(const [width,height] of [[375,812],[390,844],[1280,720],[1440,1024],[1366,600]]){
+  await send("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:width<761});
+  await ev('document.querySelector("#youtubeCharacter-ed").click();window.scrollTo(0,0);document.querySelector("#youtubeCharacter-ed").focus();true');
+  for(const [name,code,id,cards] of [["End",35,"youtubeCharacter-other",1],["ArrowLeft",37,"youtubeCharacter-synthetic-17",1],["Home",36,"youtubeCharacter-ed",2],["ArrowLeft",37,"youtubeCharacter-other",1],["ArrowRight",39,"youtubeCharacter-ed",2]]){
+   await key(name,code);
+   const g=await ev(tabRow);
+   if(g.scrollWidth>width+.5||!g.scrollable||g.rows!==1||g.minW<44||g.minH<44||g.activeId!==id||
+      g.activeLeft<g.left-.5||g.activeRight>g.right+.5||g.cards!==cards||g.queryW<44||g.queryRight>width+.5)
+    throw Error("Many character tabs layout/keyboard failed "+width+" "+name+" "+JSON.stringify(g));
+   if(name==="End"){manyTabs.push(g);await screenshot(width+"x"+height+"-many-tabs");}
+  }
+  await screenshot(width+"x"+height+"-many-tabs-first");
+ }
+ if(consoleErrors.length)throw Error("Console errors: "+JSON.stringify(consoleErrors));
+ writeFileSync(join(evidence,"character-tab-results.json"),JSON.stringify(manyTabs,null,2));
  if(consoleErrors.length)throw Error("Console errors: "+JSON.stringify(consoleErrors));
  console.log("B3 OWNER CACHE / GUEST LAYOUT BROWSER PASS",JSON.stringify({restored,friendShareHasUrl:!!cachedShare}));
  ws.close();
